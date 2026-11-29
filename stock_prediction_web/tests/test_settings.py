@@ -33,7 +33,7 @@ def test_settings_returns_web_and_batch_values(client: TestClient) -> None:
     assert web["accuracy_stock_min_count_all"] == web_const.ACCURACY_STOCK_MIN_COUNT_ALL
     assert web["accuracy_stock_min_count_top"] == web_const.ACCURACY_STOCK_MIN_COUNT_TOP
     assert web["accuracy_stock_page_size"] == web_const.ACCURACY_STOCK_PAGE_SIZE
-    assert web["accuracy_directions"] == {"up": "上昇予想", "down": "下降予想"}
+    assert web["accuracy_directions"] == {"up": "上昇予測", "down": "下降予測"}
     assert web["accuracy_direction_default"] == "up"
     assert web["ranking_page_size"] == web_const.RANKING_PAGE_SIZE
     assert web["ranking_regular_days"] == web_const.RANKING_REGULAR_DAYS
@@ -45,6 +45,9 @@ def test_settings_returns_web_and_batch_values(client: TestClient) -> None:
     assert batch["buy_candidate_count"] == const.BUY_CANDIDATE_COUNT
     assert batch["buy_candidate_sector_count"] == const.BUY_CANDIDATE_SECTOR_COUNT
     assert batch["sector_cap_per_sector"] == const.SECTOR_CAP_PER_SECTOR
+    assert (batch["ranking_method"], batch["blend_weight_rel"]) == ("B", 0.7)
+    assert batch["sector_exclude_days"] == const.SECTOR_EXCLUDE_DAYS
+    assert batch["sector_exclude_threshold"] == const.SECTOR_EXCLUDE_THRESHOLD
     assert batch["bb_days"] == const.BB_DAYS
     assert batch["up_prob_threshold"] == const.UP_PROB_THRESHOLD
     assert batch["rel_prob_threshold"] == const.REL_PROB_THRESHOLD

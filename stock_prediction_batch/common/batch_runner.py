@@ -84,14 +84,22 @@ def _one_line(text: str) -> str:
 def _build_bodies(items: Sequence[tuple[str, str]]) -> tuple[str, str]:
     """「項目: 内容」の一覧から、メールのHTMLとテキストの本文を作る。"""
     text = "\n".join(f"{k}: {v}" for k, v in items) + "\n"
+    border = f"border:1px solid {const.MAIL_BORDER_COLOR};"
+    table_style = f"border-collapse:collapse;font-size:13px;width:100%;max-width:900px;{border}"
+    label_style = (
+        "white-space:nowrap;vertical-align:top;padding:6px 12px;"
+        f"background:{const.MAIL_LABEL_BG_COLOR};color:{const.MAIL_LABEL_TEXT_COLOR};font-weight:bold;{border}"
+    )
+    # 長いエラーやパスはセルの中で折り返し、内容の改行はそのまま表示する
+    value_style = f"vertical-align:top;padding:6px 12px;{border}word-break:break-all;white-space:pre-wrap;"
     rows = "".join(
-        f'<tr><td style="padding:2px 12px 2px 0;color:#666666;">{html.escape(k)}</td>'
-        f'<td style="padding:2px 0;">{html.escape(v)}</td></tr>'
+        f'<tr><td style="{label_style}">{html.escape(k)}</td><td style="{value_style}">{html.escape(v)}</td></tr>'
         for k, v in items
     )
     body = (
-        "<html><body style=\"font-family:'Meiryo','Yu Gothic',sans-serif;font-size:14px;color:#222222;\">"
-        f'<table style="border-collapse:collapse;font-size:13px;">{rows}</table></body></html>'
+        "<html><body style=\"font-family:'Meiryo','Yu Gothic',sans-serif;font-size:14px;"
+        f'color:{const.MAIL_TEXT_COLOR};">'
+        f'<table style="{table_style}">{rows}</table></body></html>'
     )
     return body, text
 

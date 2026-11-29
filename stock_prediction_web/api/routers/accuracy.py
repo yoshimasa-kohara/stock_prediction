@@ -776,7 +776,7 @@ class StockAccuracyResponse(BaseModel):
     """/api/accuracy/stocks の返り値。集計がまだなければ summary_date は None で、rows は空。
 
     period_start は期間の最初の日(この日より後。全期間は None)。min_count は件数の下限。
-    direction は予想の向き(up: 上昇予想、down: 下降予想)。
+    direction は予想の向き(up: 上昇予測、down: 下降予測)。
     """
 
     summary_date: date | None
@@ -832,7 +832,7 @@ def check_breakdown_period(period: str) -> None:
 def check_direction(direction: str) -> None:
     """予想の向きが web_const.ACCURACY_DIRECTIONS(up・down)にないなら 400。"""
     if direction not in web_const.ACCURACY_DIRECTIONS:
-        raise ApiError(400, "予想の向きが正しくありません")
+        raise ApiError(400, "予測の向きが正しくありません")
 
 
 # 予想の向きの条件。バッチが is_hit を作るとき(core/verify_core.py の _UPDATE_SQL)と同じ基準で、

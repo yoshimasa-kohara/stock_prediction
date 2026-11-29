@@ -196,7 +196,9 @@ def section_completeness(conn: psycopg.Connection[DictRow], ctx: Context) -> lis
     for v, g in models.groupby("model_version"):
         pairs = set(zip(g["horizon"].astype(int), g["model_type"], strict=True))
         want = {(h, t) for h in const.PREDICT_HORIZONS for t in MODEL_TYPES}
-        if len(g) != expected_rows or pairs != want:
+        # 業種比用(主となる日数だけ。2026-11-27 から)は、あってもなくてもよい
+        pairs.discard((const.MAIN_HORIZON, const.MODEL_TYPE_SECTOR_REL_PROB))
+        if len(pairs) != expected_rows or pairs != want:
             incomplete.append(f"{v}(行数 {len(g)}、足りない組 {sorted(want - pairs)})")
     out.append(f"- 予測日数×種類({expected_rows}個)がそろっていないバージョン: {len(incomplete)}件")
     out += [f"  - {t}" for t in incomplete]

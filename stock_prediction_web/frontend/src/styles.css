@@ -175,6 +175,26 @@ td.tip{cursor:help;}
 .heightsel{display:inline-flex;align-items:center;gap:6px;font-size:13px;margin-left:12px;}
 /* 精度の比較: コピーできなかったときの Markdown の枠 */
 .mdcopy{width:100%;font-family:Consolas,monospace;font-size:12px;}
+.mdcopybtn{display:inline-flex;flex-wrap:wrap;align-items:center;gap:4px 8px;}
+.mdhint{font-size:11px;color:#666;}
+/* 業種の騰落: 業種名の列を左に固定する。件数が少ないセルは灰色の文字。最後の行(市場全体・全業種の合計) */
+.fixsec{min-width:11em;max-width:11em;white-space:nowrap;}
+table.trend td.few{color:#999;}
+table.trend td.n{white-space:nowrap;}
+table.trend tr.total td{border-top:2px solid #aab;}
+/* 業種の騰落: 予測の的中率のセル(上乗せを大きく、的中・件数・銘柄数を小さく) */
+table.trend td .lift{font-size:14px;font-weight:bold;}
+table.trend td .sub{font-size:11px;}
+/* 業種の騰落: タブの説明文(白地の枠。常に出す)と、右の色の見本 */
+.trendnote{display:flex;gap:16px;align-items:flex-start;background:#fff;border:1px solid #d6dbe3;border-radius:6px;padding:8px 12px;margin-bottom:10px;font-size:12px;color:#444;}
+.trendnote .txt{flex:1;min-width:0;}
+.trendnote p{margin:1px 0;}
+.trendnote .subline{padding-left:1.2em;}
+.heatlegend{flex:none;font-size:10px;color:#444;}
+.heatlegend div{display:flex;align-items:center;gap:2px;margin:2px 0;}
+.heatlegend .hl{min-width:4.5em;}
+.heatlegend .chip{display:inline-block;padding:1px 4px;border:1px solid #e3e6ec;white-space:nowrap;}
+@media (max-width:800px){.trendnote{flex-direction:column;}}
 .panel h3{font-size:14px;margin:4px 0 6px;}
 /* ---- 検討中銘柄 ---- */
 /* 検討中銘柄に追加するボタン(☆ = 未追加、★ = 追加済み)。銘柄名のすぐ左に置く */

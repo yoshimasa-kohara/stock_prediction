@@ -748,7 +748,6 @@ def test_買い候補と保有銘柄がない場合(conn: psycopg.Connection[Dic
     html_body, text = _bodies(smtp.sent[0])
     assert "買い候補はありません" in html_body and "保有銘柄はありません" in html_body
     # 0銘柄でも表の見出しは出し、1行目を全ての列(6 + 4日数 × 3 + 1 = 19列)で連結する。2つの買い候補の表の両方
-    # 
     assert html_body.count('<tr><td colspan="19"') == 2 and "20日後<br>市場比</th>" in html_body
     assert text.count("買い候補はありません") == 2 and "保有銘柄はありません" in text
 
@@ -1102,3 +1101,91 @@ def test_保有銘柄の合計_現在値がない銘柄は評価額と損益に�
     assert t.pnl_rate == Decimal(10000) / Decimal(100000)
     empty = notify_core.holding_totals([])
     assert (empty.cost, empty.value, empty.pnl_amount, empty.pnl_rate) == (Decimal(0), Decimal(0), Decimal(0), None)
+
+
+# =====================================================================
+# 業種の除外(評価の改善案 A1-10-4)
+# =====================================================================
+SECTOR_LINE = "本日除外の業種: 電気機器 -11.6%、医薬品 -7.4%"
+SECTOR_NOTE = (
+    "※業種の強さ = 業種の銘柄の直近10営業日の騰落率(市場比)の中央値。"
+    "-4.0% 未満の業種の銘柄は、買い候補・業種分散に出しません"
+)
+
+
+def _strength(conn: psycopg.Connection[DictRow], rows: list[tuple[str, float, bool]]) -> None:
+    for code, value, excluded in rows:
+        conn.execute(
+            "INSERT INTO sector_strength (pred_date, sector33_code, strength, is_excluded) VALUES (%s, %s, %s, %s)",
+            (T5, code, value, excluded),
+        )
+
+
+def test_買い候補の見出しの下に除外の業種を1回だけ出す(
+    notify_data: psycopg.Connection[DictRow], smtp: type[FakeSMTP]
+) -> None:
+    _strength(notify_data, [("3650", -0.116, True), ("3250", -0.074, True), ("6050", 0.01, False)])
+    notify_core.run_notify(T5)
+    html_body, text = _bodies(smtp.sent[0])
+    # HTML: 1行目は全体を青の文字(太字にしない)、2行目は相場の状態の※の注意書きと同じ見た目
+    assert f'<div style="font-size:13px;color:#0055cc;margin-bottom:2px;">{SECTOR_LINE}</div>' in html_body
+    assert f'<div style="font-size:12px;color:#666666;margin-bottom:6px;">{SECTOR_NOTE}</div>' in html_body
+    assert html_body.count(SECTOR_LINE) == 1 and html_body.count(SECTOR_NOTE) == 1
+    # 買い候補の見出しのすぐ下(順位付けの説明より前)。業種分散の見出しの下には出さない
+    head = html_body.index(notify_core.candidate_title())
+    assert head < html_body.index(SECTOR_LINE) < html_body.index(SECTOR_NOTE) < html_body.index("主となる日数: ")
+    assert html_body.index(SECTOR_NOTE) < html_body.index(notify_core.candidate_sector_title())
+    # 文字の本文: 見出しの次の2行。色はない
+    lines = text.splitlines()
+    i = next(n for n, line in enumerate(lines) if line.startswith(TEXT_CAND))
+    assert lines[i + 1 : i + 3] == [SECTOR_LINE, SECTOR_NOTE]
+    assert text.count(SECTOR_LINE) == 1 and text.count(SECTOR_NOTE) == 1
+
+
+def test_除外がない日はなしと出す(notify_data: psycopg.Connection[DictRow], smtp: type[FakeSMTP]) -> None:
+    _strength(notify_data, [("3650", -0.02, False), ("6050", 0.01, False)])
+    notify_core.run_notify(T5)
+    html_body, text = _bodies(smtp.sent[0])
+    assert "本日除外の業種: なし" in html_body and text.count("本日除外の業種: なし") == 1
+    assert SECTOR_NOTE in html_body and SECTOR_NOTE in text
+    assert "業種が弱い" not in html_body
+
+
+def test_業種の強さの行がない日は2行とも出さない(
+    notify_data: psycopg.Connection[DictRow], smtp: type[FakeSMTP]
+) -> None:
+    notify_core.run_notify(T5)
+    html_body, text = _bodies(smtp.sent[0])
+    for body in (html_body, text):
+        assert "本日除外の業種" not in body and "※業種の強さ" not in body and "業種が弱い" not in body
+
+
+def test_除外の業種の銘柄の備考に業種が弱いを出す(
+    notify_data: psycopg.Connection[DictRow], smtp: type[FakeSMTP]
+) -> None:
+    # 44440(電気機器)は買い候補、22220(医薬品)は保有銘柄。業種は予測した時点の33業種
+    _strength(notify_data, [("3650", -0.116, True), ("3250", -0.074, True)])
+    notify_core.run_notify(T5)
+    html_body, text = _bodies(smtp.sent[0])
+    # 青の文字、太字にしない。今の備考の後ろ(44440 はストップ高の後ろ)
+    assert '<span style="color:#0055cc;">業種が弱い(業種の強さ -11.6%)</span>' in html_body
+    assert '<span style="color:#0055cc;">業種が弱い(業種の強さ -7.4%)</span>' in html_body
+    assert "[ストップ高／業種が弱い(業種の強さ -11.6%)]" in text
+    assert "[業種が弱い(業種の強さ -7.4%)]" in text
+    assert notify_core.is_blue_note("業種が弱い(業種の強さ -7.4%)")
+    assert not notify_core.is_bold_note("業種が弱い(業種の強さ -7.4%)")
+
+
+def test_順位付けの方式は業種比の確率がある日だけ方式B(monkeypatch: pytest.MonkeyPatch) -> None:
+    """メールと画面の「順位付け」(2026-11-27)。業種比の確率がない日は、方式R で並べた日として出す。"""
+    with_sector = {"11110": {5: {"sector_rel_prob": None}, 20: {"sector_rel_prob": Decimal("0.61")}}}
+    without = {"11110": {5: {"sector_rel_prob": None}, 20: {"sector_rel_prob": None}}}
+    assert notify_core.used_ranking_method(with_sector) == "B"
+    assert notify_core.used_ranking_method(without) == "R"
+    assert notify_core.ranking_label("B") == (
+        "市場比と業種比の確率の順位を7:3で混ぜた点数が高い順(上昇確率50%以上・見込みプラス)"
+    )
+    assert notify_core.ranking_label("R") == "市場比の確率が高い順(上昇確率50%以上・見込みプラス)"
+    # 方式B 以外の設定なら、設定の方式のまま
+    monkeypatch.setattr(const, "RANKING_METHOD", "A")
+    assert notify_core.used_ranking_method(with_sector) == "A"

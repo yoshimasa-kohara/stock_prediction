@@ -92,6 +92,7 @@ TABLES: list[str] = [
     "verify_calibration_summary",
     "index_daily_price",
     "watch_stock",
+    "sector_strength",
 ]
 
 

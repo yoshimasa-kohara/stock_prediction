@@ -2,6 +2,7 @@
 
 予測日数(PREDICT_HORIZONS)ごとに、上昇確率用(UP_PROB)、予測株価用(PRICE)、市場比用(REL_PROB)の
 3種類のモデルを LightGBM で作る。
+主となる日数(MAIN_HORIZON)だけは、業種比用(SECTOR_REL_PROB。買い候補の方式B に使う)のモデルも作る(2026-11-27)。
 1つのモデルにつき2回学習する。
   (1) 学習用の行だけで学習し、確認用の行(直近 VALID_PERIOD_MONTHS か月)で成績を測る。保存しない。
       学習用は、正解の日(N営業日後)が確認用の初日より前の行だけにする(隙間をあける)。
@@ -55,36 +56,44 @@ MODEL_FILE_PREFIX: dict[str, str] = {
     const.MODEL_TYPE_UP_PROB: "上昇確率",
     const.MODEL_TYPE_PRICE: "予測株価",
     const.MODEL_TYPE_REL_PROB: "市場比",
+    const.MODEL_TYPE_SECTOR_REL_PROB: "業種比",
 }
 # モデルの種類ごとの、LightGBM の学習の種類
 MODEL_OBJECTIVE: dict[str, str] = {
     const.MODEL_TYPE_UP_PROB: "binary",
     const.MODEL_TYPE_PRICE: "regression",
     const.MODEL_TYPE_REL_PROB: "binary",
+    const.MODEL_TYPE_SECTOR_REL_PROB: "binary",
 }
 # モデルの種類ごとの、学習を止めるかを判断する成績
 MODEL_METRIC: dict[str, str] = {
     const.MODEL_TYPE_UP_PROB: "auc",
     const.MODEL_TYPE_PRICE: "l2",
     const.MODEL_TYPE_REL_PROB: "auc",
+    const.MODEL_TYPE_SECTOR_REL_PROB: "auc",
 }
 # モデルの種類ごとの、ログに出す名前
 MODEL_KIND_LABELS: dict[str, str] = {
     const.MODEL_TYPE_UP_PROB: "上昇確率用",
     const.MODEL_TYPE_PRICE: "予測株価用",
     const.MODEL_TYPE_REL_PROB: "市場比用",
+    const.MODEL_TYPE_SECTOR_REL_PROB: "業種比用",
 }
 # 正解の列
 COL_TARGET_UP: str = "_target_up"
 COL_TARGET_RATE: str = "_target_rate"
 COL_TARGET_RATE_CLIPPED: str = "_target_rate_clipped"
 COL_TARGET_REL: str = "_target_rel"  # 市場比: 同じ日の騰落率の中央値より高ければ 1
+# 業種比: 同じ日・同じ33業種の騰落率の中央値より高ければ 1。33業種がない行は市場比と同じ
+# (tools/evaluate_model.py の COL_TARGET_SECTOR と同じ定義)
+COL_TARGET_SECTOR: str = "_target_sector"
 COL_TARGET_DATE: str = "_target_date"  # 正解の日(N営業日後の日付)
 # モデルの種類ごとの、正解の列
 MODEL_LABEL_COLUMN: dict[str, str] = {
     const.MODEL_TYPE_UP_PROB: COL_TARGET_UP,
     const.MODEL_TYPE_PRICE: COL_TARGET_RATE_CLIPPED,
     const.MODEL_TYPE_REL_PROB: COL_TARGET_REL,
+    const.MODEL_TYPE_SECTOR_REL_PROB: COL_TARGET_SECTOR,
 }
 
 
@@ -170,6 +179,19 @@ def add_targets(df: pd.DataFrame, horizon: int) -> pd.DataFrame:
     return work.reset_index(drop=True)
 
 
+def add_sector_target(rows: pd.DataFrame) -> pd.DataFrame:
+    """add_targets の結果に、業種比の正解(COL_TARGET_SECTOR)を足す(2026-11-27)。
+
+    同じ日・同じ33業種(特徴量 sector33)の行の騰落率の中央値を求め、それより高ければ 1 にする。
+    33業種がない行は、市場比の正解(COL_TARGET_REL)と同じにする
+    (tools/evaluate_model.py の add_comparison_targets と同じ)。
+    """
+    rate = rows[COL_TARGET_RATE]
+    sector_median = rows.groupby(["trade_date", "sector33"], dropna=False)[COL_TARGET_RATE].transform("median")
+    target = (rate > sector_median).astype(int).where(rows["sector33"].notna(), rows[COL_TARGET_REL])
+    return rows.assign(**{COL_TARGET_SECTOR: target.astype(int)})
+
+
 def clip_targets(rates: pd.Series, logger: BatchLogger, horizon: int) -> pd.Series:
     """予測株価用の正解(騰落率)の、上下 PRICE_TARGET_CLIP_RATE に入る極端な値を、境目の値に置き換える。"""
     lower = float(rates.quantile(const.PRICE_TARGET_CLIP_RATE))
@@ -203,7 +225,8 @@ def _dataset(x: pd.DataFrame, y: pd.Series) -> lgb.Dataset:
 def valid_score(model_type: str, predicted: np.ndarray, valid: pd.DataFrame) -> float:
     """確認用の成績(手順7の表)。
 
-    上昇確率用は的中率、市場比用は「市場の中央値を上回るか」の的中率、予測株価用は予測株価の平均誤差率。
+    上昇確率用は的中率、市場比用は「市場の中央値を上回るか」の的中率、業種比用は「業種の中央値を上回るか」の的中率、
+    予測株価用は予測株価の平均誤差率。
     """
     if model_type == const.MODEL_TYPE_UP_PROB:
         predicted_up = predicted >= const.UP_PROB_THRESHOLD
@@ -212,6 +235,10 @@ def valid_score(model_type: str, predicted: np.ndarray, valid: pd.DataFrame) -> 
     if model_type == const.MODEL_TYPE_REL_PROB:
         predicted_beat = predicted >= const.REL_PROB_THRESHOLD
         actual_beat = valid[COL_TARGET_REL].to_numpy() == 1
+        return float(np.mean(predicted_beat == actual_beat))
+    if model_type == const.MODEL_TYPE_SECTOR_REL_PROB:
+        predicted_beat = predicted >= const.REL_PROB_THRESHOLD
+        actual_beat = valid[COL_TARGET_SECTOR].to_numpy() == 1
         return float(np.mean(predicted_beat == actual_beat))
     # 予測株価 = 株価 ×(1 + 予測した騰落率)、実株価 = 株価 ×(1 + 実際の騰落率)。株価は割り算で消える
     actual = valid[COL_TARGET_RATE].to_numpy()
@@ -392,6 +419,11 @@ def train(conn: psycopg.Connection[DictRow], base_date: date, logger: BatchLogge
         # 手順6、手順7: 学習用と確認用に分けて、3種類のモデルを学習する
         for model_type in const.MODEL_TYPES:
             models.append(train_model(rows, horizon, model_type, valid_start, logger))
+        # 主となる日数だけ、業種比用のモデルも作る(買い候補の方式B に使う。補正の対応表は作らない)
+        if horizon == const.MAIN_HORIZON:
+            sector_rows = add_sector_target(rows)
+            for model_type in const.MAIN_ONLY_MODEL_TYPES:
+                models.append(train_model(sector_rows, horizon, model_type, valid_start, logger))
 
     # 手順8: 保存する
     folder = save_models(conn, version, base_date, models)

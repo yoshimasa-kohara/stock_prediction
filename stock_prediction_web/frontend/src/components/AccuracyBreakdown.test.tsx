@@ -75,14 +75,14 @@ describe("銘柄別の的中率", () => {
     ]);
     expect(within(table).getByText("+3.1%")).toHaveClass("up");
     expect(within(table).getByText("-0.8%")).toHaveClass("dn");
-    // 予想の向きは上昇予想が初期値。数え方と初期の並びを表の下に書く
-    const dirTabs = screen.getByRole("tablist", { name: "銘柄別の的中率の予想の向き" });
-    expect(within(dirTabs).getAllByRole("tab").map((t) => t.textContent)).toEqual(["上昇予想", "下降予想"]);
-    expect(within(dirTabs).getByRole("tab", { name: "上昇予想" })).toHaveAttribute("aria-selected", "true");
-    expect(dirTabs.closest("div.cond")).toHaveTextContent(/^予想の向き/);
+    // 予測の向きは上昇予測が初期値。数え方と初期の並びを表の下に書く
+    const dirTabs = screen.getByRole("tablist", { name: "銘柄別の的中率の予測の向き" });
+    expect(within(dirTabs).getAllByRole("tab").map((t) => t.textContent)).toEqual(["上昇予測", "下降予測"]);
+    expect(within(dirTabs).getByRole("tab", { name: "上昇予測" })).toHaveAttribute("aria-selected", "true");
+    expect(dirTabs.closest("div.cond")).toHaveTextContent(/^予測の向き/);
     expect(
       screen.getByText(
-        /上がると予想した日\(上昇確率が50\.0%以上\)だけで数える。初期の並びと順位は市場の中央値を上回った割合の高い順\(同じなら騰落率の平均の高い順\)/,
+        /上がると予測した日\(上昇確率が50\.0%以上\)だけで数える。初期の並びと順位は市場の中央値を上回った割合の高い順\(同じなら騰落率の平均の高い順\)/,
       ),
     ).toBeInTheDocument();
     // 銘柄名は新しいタブで銘柄詳細を開く。スマホでは銘柄名の列を左に固定する
@@ -114,25 +114,25 @@ describe("銘柄別の的中率", () => {
     expect(urls(calls, "/api/accuracy/stocks")).toHaveLength(3);
   });
 
-  it("予想の向きを切り替えると、その条件で読み直し、並べ替えは初期の並びに戻す", async () => {
+  it("予測の向きを切り替えると、その条件で読み直し、並べ替えは初期の並びに戻す", async () => {
     const user = userEvent.setup();
     const calls = renderPanel("stocks", stocks);
     await screen.findByRole("table", { name: "銘柄別の的中率" });
     await user.click(screen.getByRole("button", { name: "銘柄名" }));
     await waitFor(() => expect(urls(calls, "/api/accuracy/stocks").at(-1)).toContain("sort=name&order=asc"));
-    await user.click(screen.getByRole("tab", { name: "下降予想" }));
+    await user.click(screen.getByRole("tab", { name: "下降予測" }));
     await waitFor(() =>
       expect(urls(calls, "/api/accuracy/stocks").at(-1)).toBe(
         "/api/accuracy/stocks?horizon=20&period=3M&segment=all&direction=down&sort=hit_rate&order=desc",
       ),
     );
     expect(await screen.findByRole("button", { name: "的中率 ▼" })).toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: "下降予想" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "下降予測" })).toHaveAttribute("aria-selected", "true");
     expect(
-      screen.getByText(/下がると予想した日\(上昇確率が50\.0%未満\)だけで数える。初期の並びと順位は的中率の高い順\(同じなら騰落率の平均の低い順\)/),
+      screen.getByText(/下がると予測した日\(上昇確率が50\.0%未満\)だけで数える。初期の並びと順位は的中率の高い順\(同じなら騰落率の平均の低い順\)/),
     ).toBeInTheDocument();
-    // 上昇予想に戻すと、市場の中央値を上回った割合の高い順
-    await user.click(screen.getByRole("tab", { name: "上昇予想" }));
+    // 上昇予測に戻すと、市場の中央値を上回った割合の高い順
+    await user.click(screen.getByRole("tab", { name: "上昇予測" }));
     await waitFor(() => expect(urls(calls, "/api/accuracy/stocks").at(-1)).toContain("direction=up&sort=beat_rate&order=desc"));
   });
 
@@ -195,7 +195,7 @@ describe("銘柄別の的中率", () => {
 });
 
 describe("API を再起動する前(/api/settings に新しい項目がない)", () => {
-  it("期間・予想の向きのタブは出ないが、画面は止まらない", async () => {
+  it("期間・予測の向きのタブは出ないが、画面は止まらない", async () => {
     const old = {
       ...SETTINGS,
       web: {
@@ -222,7 +222,7 @@ describe("API を再起動する前(/api/settings に新しい項目がない)",
     );
     expect(await screen.findByRole("alert")).toHaveTextContent("指定された API はありません");
     expect(within(screen.getByRole("tablist", { name: "銘柄別の的中率の期間" })).queryAllByRole("tab")).toHaveLength(0);
-    expect(within(screen.getByRole("tablist", { name: "銘柄別の的中率の予想の向き" })).queryAllByRole("tab")).toHaveLength(0);
+    expect(within(screen.getByRole("tablist", { name: "銘柄別の的中率の予測の向き" })).queryAllByRole("tab")).toHaveLength(0);
   });
 });
 
@@ -248,28 +248,28 @@ describe("業種別の的中率", () => {
     expect(within(table).getByText("銀行業")).toHaveClass("fix");
     expect(within(table).getByText("-0.4%")).toHaveClass("dn");
     expect(screen.getByText(/買い候補\(上位20銘柄\)に入った日の予測だけを数える/)).toBeInTheDocument();
-    // 予想の向き(期間のタブの下。初期値は上昇予想)
-    const dirTabs = screen.getByRole("tablist", { name: "業種別の的中率の予想の向き" });
-    expect(within(dirTabs).getByRole("tab", { name: "上昇予想" })).toHaveAttribute("aria-selected", "true");
+    // 予測の向き(期間のタブの下。初期値は上昇予測)
+    const dirTabs = screen.getByRole("tablist", { name: "業種別の的中率の予測の向き" });
+    expect(within(dirTabs).getByRole("tab", { name: "上昇予測" })).toHaveAttribute("aria-selected", "true");
     const periodTabs = screen.getByRole("tablist", { name: "業種別の的中率の期間" });
     expect(periodTabs.compareDocumentPosition(dirTabs) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(
-      screen.getByText(/上がると予想した日\(上昇確率が50\.0%以上\)だけで数える。初期の並びは全銘柄の市場の中央値を上回った割合の高い順/),
+      screen.getByText(/上がると予測した日\(上昇確率が50\.0%以上\)だけで数える。初期の並びは全銘柄の市場の中央値を上回った割合の高い順/),
     ).toBeInTheDocument();
   });
 
-  it("予想の向きを切り替えると、その条件で読み直し、並べ替えは初期の並び(下降予想は全銘柄の的中率の高い順)に戻す", async () => {
+  it("予測の向きを切り替えると、その条件で読み直し、並べ替えは初期の並び(下降予測は全銘柄の的中率の高い順)に戻す", async () => {
     const user = userEvent.setup();
     const calls = renderPanel("sectors", sectors);
     const table = await screen.findByRole("table", { name: "業種別の的中率" });
     await user.click(within(table).getByRole("button", { name: "業種" }));
-    await user.click(screen.getByRole("tab", { name: "下降予想" }));
+    await user.click(screen.getByRole("tab", { name: "下降予測" }));
     await waitFor(() =>
       expect(urls(calls, "/api/accuracy/sectors").at(-1)).toBe("/api/accuracy/sectors?horizon=20&period=3M&direction=down"),
     );
     const t = await screen.findByRole("table", { name: "業種別の的中率" });
     expect(within(t).getAllByRole("button", { name: "的中率 ▼" })).toHaveLength(1);
-    expect(screen.getByText(/下がると予想した日\(上昇確率が50\.0%未満\)だけで数える。初期の並びは全銘柄の的中率の高い順/)).toBeInTheDocument();
+    expect(screen.getByText(/下がると予測した日\(上昇確率が50\.0%未満\)だけで数える。初期の並びは全銘柄の的中率の高い順/)).toBeInTheDocument();
   });
 
   it("見出しを押すと、読み直さずに並べ替える。値がない業種は後ろ", async () => {

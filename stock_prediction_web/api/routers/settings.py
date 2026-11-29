@@ -52,6 +52,13 @@ class BatchSettings(BaseModel):
     buy_candidate_count: int
     buy_candidate_sector_count: int
     sector_cap_per_sector: int
+    # 買い候補の並べ方の方式(B: 市場比と業種比の順位を混ぜる、R: 市場比の確率が高い順)と、方式B の市場比の重み。
+    # 買い候補の説明に使う(2026-11-27)
+    ranking_method: str
+    blend_weight_rel: float
+    # 業種の除外(評価の改善案 A1-10-4)の日数とボーダー(−0.04 = −4%)。買い候補の見出しの下の説明に使う
+    sector_exclude_days: int
+    sector_exclude_threshold: float
     bb_days: int
     up_prob_threshold: float
     rel_prob_threshold: float
@@ -105,6 +112,10 @@ def build_settings() -> SettingsResponse:
             buy_candidate_count=const.BUY_CANDIDATE_COUNT,
             buy_candidate_sector_count=const.BUY_CANDIDATE_SECTOR_COUNT,
             sector_cap_per_sector=const.SECTOR_CAP_PER_SECTOR,
+            ranking_method=const.RANKING_METHOD,
+            blend_weight_rel=const.BLEND_WEIGHT_REL,
+            sector_exclude_days=const.SECTOR_EXCLUDE_DAYS,
+            sector_exclude_threshold=const.SECTOR_EXCLUDE_THRESHOLD,
             bb_days=const.BB_DAYS,
             up_prob_threshold=const.UP_PROB_THRESHOLD,
             rel_prob_threshold=const.REL_PROB_THRESHOLD,

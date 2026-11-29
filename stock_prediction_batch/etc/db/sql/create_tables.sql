@@ -1,10 +1,10 @@
 -- =====================================================================
 -- 株価予測システム テーブル作成(CREATE TABLE)
---   16テーブルを作成する
+--   17テーブルを作成する
 --   手動で実行する
 --     psql -U <ユーザー名> -d stock_prediction -f etc\db\sql\create_tables.sql
 --
---   【注意】各テーブルの CREATE TABLE の前に DROP TABLE があるので、実行すると16テーブル全ての
+--   【注意】各テーブルの CREATE TABLE の前に DROP TABLE があるので、実行すると17テーブル全ての
 --   データが消える(収集した株価、保有銘柄、検討中銘柄なども含む)。J-Quants の契約プランの期間より古いデータは取り直せない。
 --   データが入っているDBで実行する前に、必ずバックアップを取る。
 --   テーブル定義を後から変える場合は、このファイルを最新の定義に直し、
@@ -144,7 +144,7 @@ CREATE INDEX idx_model_base_date ON model (base_date);
 COMMENT ON TABLE  model                  IS 'モデル';
 COMMENT ON COLUMN model.model_version    IS 'モデルバージョン';
 COMMENT ON COLUMN model.horizon          IS '期間:予測日数';
-COMMENT ON COLUMN model.model_type       IS 'モデルの種類:UP_PROB：上昇確率用、PRICE：予測株価用、REL_PROB：市場比用';
+COMMENT ON COLUMN model.model_type       IS 'モデルの種類:UP_PROB：上昇確率用、PRICE：予測株価用、REL_PROB：市場比用、SECTOR_REL_PROB：業種比用(主となる日数だけ)';
 COMMENT ON COLUMN model.base_date        IS '学習の基準日';
 COMMENT ON COLUMN model.train_start_date IS '学習データの開始日';
 COMMENT ON COLUMN model.train_end_date   IS '学習データの終了日';
@@ -165,6 +165,7 @@ CREATE TABLE prediction (
     target_date    DATE          NOT NULL,
     up_prob        NUMERIC(5,4)  NOT NULL,
     rel_prob       NUMERIC(5,4)  NOT NULL,
+    sector_rel_prob NUMERIC(5,4),
     pred_price     NUMERIC(14,4) NOT NULL,
     base_price     NUMERIC(14,4) NOT NULL,
     model_version  VARCHAR(20)   NOT NULL,
@@ -188,6 +189,7 @@ COMMENT ON COLUMN prediction.horizon       IS '期間:予測日数';
 COMMENT ON COLUMN prediction.target_date   IS '対象日';
 COMMENT ON COLUMN prediction.up_prob       IS '確度:上昇確率';
 COMMENT ON COLUMN prediction.rel_prob      IS '市場比の確率:同じ日の全銘柄の騰落率の中央値より上がる確率';
+COMMENT ON COLUMN prediction.sector_rel_prob IS '業種比の確率:同じ日・同じ33業種の騰落率の中央値より上がる確率。主となる日数の行だけ(ほかの日数と、業種比用のモデルを入れる前の予測は NULL)';
 COMMENT ON COLUMN prediction.pred_price    IS '予測株価';
 COMMENT ON COLUMN prediction.base_price    IS '予測時の株価';
 COMMENT ON COLUMN prediction.model_version IS 'モデルバージョン';
@@ -541,5 +543,27 @@ COMMENT ON COLUMN watch_stock.pred_date  IS '追加した日の予測日:追加�
 COMMENT ON COLUMN watch_stock.base_price IS '追加した日の終値:pred_date の終値(調整前)。終値がなければ NULL';
 COMMENT ON COLUMN watch_stock.created_at IS '登録日時';
 COMMENT ON COLUMN watch_stock.updated_at IS '更新日時';
+
+-- ---------------------------------------------------------------------
+-- 17. sector_strength(業種の強さ)
+--   予測のバッチが、予測日ごとに業種の強さと、買い候補から外す業種(除外の業種。評価の改善案 A1-10-4)を登録する。
+--   予測日ごとに、その日の対象の市場の銘柄がある全ての33業種の行がある(除外がない日も行はある)。
+--   行がない予測日は、この機能を入れる前の予測(メール・画面に除外の業種を出さない)
+-- ---------------------------------------------------------------------
+DROP TABLE IF EXISTS sector_strength;
+CREATE TABLE sector_strength (
+    pred_date      DATE           NOT NULL,
+    sector33_code  VARCHAR(10)    NOT NULL,
+    strength       NUMERIC(10,6),
+    is_excluded    BOOLEAN        NOT NULL,
+    created_at     TIMESTAMPTZ    NOT NULL DEFAULT now(),
+    CONSTRAINT pk_sector_strength PRIMARY KEY (pred_date, sector33_code)
+);
+COMMENT ON TABLE  sector_strength               IS '業種の強さ';
+COMMENT ON COLUMN sector_strength.pred_date     IS '予測日';
+COMMENT ON COLUMN sector_strength.sector33_code IS '33業種コード:予測した時点の銘柄マスタの値';
+COMMENT ON COLUMN sector_strength.strength      IS '業種の強さ:同じ予測日・同じ33業種の銘柄の、直近N営業日の騰落率(市場の中央値との差)の中央値。計算できない業種は NULL';
+COMMENT ON COLUMN sector_strength.is_excluded   IS '除外したか:業種の強さがボーダー未満で、買い候補・買い候補(業種分散)から外した業種なら true';
+COMMENT ON COLUMN sector_strength.created_at    IS '登録日時';
 
 COMMIT;

@@ -21,6 +21,7 @@ from api.routers import (
     rankings,
     runs,
     screen,
+    sector_trend,
     settings,
     status,
     stocks,
@@ -68,6 +69,7 @@ def create_app() -> FastAPI:
     register_error_handlers(app)
     for module in (
         settings, status, runs, candidates, stocks, index, holdings, watch_stocks, accuracy, screen, rankings,
+        sector_trend,
     ):  # fmt: skip
         app.include_router(module.router)
 

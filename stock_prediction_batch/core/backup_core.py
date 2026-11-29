@@ -35,6 +35,14 @@ class BackupResult:
     model_version: str | None
 
 
+def _decode_output(data: bytes) -> str:
+    """外部コマンドの出力を文字列にする。まず UTF-8(厳密)で読み、失敗したら CP932(Windows の日本語)で読む。"""
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return data.decode("cp932", errors="replace")
+
+
 def dump_database(dump_path: Path) -> None:
     """pg_dump でDBの中身をファイルに書き出す。"""
     env = dict(os.environ)
@@ -49,11 +57,14 @@ def dump_database(dump_path: Path) -> None:
         "-f", str(dump_path),
     ]  # fmt: skip
     try:
-        completed = run_command(command, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        completed = run_command(command, env=env, capture_output=True)
     except OSError as e:
         raise BatchError(LABEL, f"pg_dump を実行できませんでした({const.PG_DUMP_PATH}): {e}") from e
     if completed.returncode != 0:
-        detail = (completed.stderr or "").strip()[:500]
+        text = _decode_output(completed.stderr or b"").strip()
+        # 「クエリ: LOCK TABLE …」の行は長いだけで役に立たないので除く(除いて空なら元の文字列を使う)
+        lines = [line for line in text.splitlines() if "クエリ: LOCK TABLE" not in line]
+        detail = ("\n".join(lines).strip() or text)[:500]
         raise BatchError(LABEL, f"pg_dump が失敗しました(終了コード {completed.returncode}): {detail}")
 
 

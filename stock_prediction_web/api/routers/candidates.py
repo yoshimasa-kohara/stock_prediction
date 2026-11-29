@@ -76,11 +76,21 @@ class MarketStateModel(BaseModel):
     index_trend: list[IndexTrendModel] | None
 
 
+class ExcludedSectorModel(BaseModel):
+    """除外の業種の1業種(評価の改善案 A1-10-4)。strength は業種の強さ(−0.074 = −7.4%)。"""
+
+    code: str
+    name: str
+    strength: float
+
+
 class CandidatesResponse(BaseModel):
     """/api/candidates の返り値。sector は業種(予測した時点の33業種の名前)。
 
     fallback_note は、上昇確率の条件を置き換えて選んだ日の注記。それ以外の日は None。
     market_state は、予測日の相場の状態。計算できない日は None。
+    excluded_sectors は、その予測日の除外の業種(業種の強さの低い順。買い候補・業種分散に出さない業種)。
+    除外がない日は空の配列、業種の強さの行がない日(この機能を入れる前の予測)は None。
     """
 
     kind: str
@@ -89,6 +99,7 @@ class CandidatesResponse(BaseModel):
     code_count: int
     fallback_note: str | None
     market_state: MarketStateModel | None
+    excluded_sectors: list[ExcludedSectorModel] | None
     candidates: list[CandidateRow]
 
 
@@ -152,6 +163,11 @@ def build_candidates(conn: Conn, pred_date: date, kind: str) -> CandidatesRespon
                     ]
                 ),
             )
+        ),
+        excluded_sectors=(
+            None
+            if data.excluded_sectors is None
+            else [ExcludedSectorModel(code=s.code, name=s.name, strength=s.strength) for s in data.excluded_sectors]
         ),
         candidates=[
             CandidateRow(

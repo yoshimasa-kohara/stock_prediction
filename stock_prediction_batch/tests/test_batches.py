@@ -4,6 +4,7 @@
 """
 
 import copy
+import re
 from datetime import date, timedelta
 from email.message import EmailMessage
 from pathlib import Path
@@ -17,12 +18,13 @@ import const
 import daily_batch
 import weekly_batch
 from common import mailer, run_history
-from common.batch_runner import BatchWarnings, status_text
+from common.batch_runner import BatchWarnings, _build_bodies, status_text
 from common.env import BASE_DIR
 from common.errors import BatchError, MailSendError
 from common.logger import log_file_path
 from core.collect_core import CollectResult
 from core.index_collect_core import INDEX_WARNING_MESSAGE
+from core.predict_core import SECTOR_MODEL_MISSING_WARNING, PredictResult
 
 D = date(2026, 7, 7)  # 火曜
 
@@ -76,6 +78,8 @@ class Recorder:
         self.calls: list[tuple[Any, ...]] = []
         self.collect_result = collect_result
         self.fail_at: tuple[str, date] | None = None
+        # 予測の警告(業種比用のモデルがなく、方式R で並べた場合の文言)
+        self.predict_warning: str | None = None
 
     def _maybe_fail(self, name: str, d: date) -> None:
         if self.fail_at == (name, d):
@@ -86,9 +90,11 @@ class Recorder:
         self._maybe_fail("COLLECT", d)
         return self.collect_result
 
-    def predict(self, d: date, batch_type: str) -> None:
+    def predict(self, d: date, batch_type: str) -> PredictResult:
         self.calls.append(("PREDICT", d))
         self._maybe_fail("PREDICT", d)
+        method = "B" if self.predict_warning is None else "R"
+        return PredictResult("20260704", 1, 1, 1, [], ranking_method=method, ranking_warning=self.predict_warning)
 
     def verify(self, d: date, batch_type: str) -> None:
         self.calls.append(("VERIFY", d))
@@ -389,6 +395,15 @@ def test_失敗メールは概要を載せてADMIN_MAIL_TOだけに送りファ�
     assert "@example.com" not in text
 
 
+def test_失敗メールと警告メールの表の項目名のセルは折り返さない() -> None:
+    body, text = _build_bodies([("ログを探す目印", "1行目\n2行目")])
+    label_style = re.search(r'<td style="([^"]*)">ログを探す目印</td>', body)
+    assert label_style is not None and "white-space:nowrap;" in label_style.group(1)
+    # 内容の改行はそのまま残す。テキストの本文は「項目: 内容」のまま
+    assert ">1行目\n2行目</td>" in body
+    assert text == "ログを探す目印: 1行目\n2行目\n"
+
+
 def test_今の状況の文言() -> None:
     steps = ("収集", "予測", "検証", "通知")
     assert status_text(steps, "収集") == "収集で停止、予測・検証・通知は未実行"
@@ -508,6 +523,22 @@ def test_日経平均を取得できなかったら警告メールに入れて�
     text = mailer.notify_file_path(D, const.MAIL_KIND_WARNING).read_text(encoding="utf-8")
     assert "件名: 【株価予測】【警告】日次バッチ 2026-07-07" in text
     assert "警告の内容: 日経平均を取得できなかった(表示だけに使うため、処理は続けました): 1件" in text
+
+
+def test_業種比用のモデルがなく方式Rで並べたら警告メールに入れて成功のまま終わる(
+    conn: psycopg.Connection[DictRow], smtp: type[FakeSMTP], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ADMIN_MAIL_TO", "admin@example.com")
+    rec = Recorder(CollectResult([D], False, 2))
+    rec.predict_warning = SECTOR_MODEL_MISSING_WARNING
+    rec.install_daily(monkeypatch)
+    # 日経平均と同じ扱い: 予測・検証・通知は続け、終了コードは 0
+    assert daily_batch.run_daily(D) == 0
+    assert ("NOTIFY", D, False) in rec.calls
+    assert smtp.to_list == ["admin@example.com"]
+    assert _batch_row(conn, "DAILY_BATCH")["status"] == "SUCCESS"
+    text = mailer.notify_file_path(D, const.MAIL_KIND_WARNING).read_text(encoding="utf-8")
+    assert f"警告の内容: {SECTOR_MODEL_MISSING_WARNING}(予測日: 2026-07-07): 1件" in text
 
 
 def test_日経平均の警告と他の警告があれば終了コード1() -> None:

@@ -3,6 +3,7 @@
 import type { BatchSettings, CompareResponse, CompareRow } from "../api/types";
 import { formatInteger, formatPercent, formatSignedPercent, signClass } from "./format";
 import { PERIOD_LABELS } from "./labels";
+import { joinLines, markdownTable, reviewRequest } from "./markdownCopy";
 
 /** 表の1つのセル(cls は画面の色のクラス) */
 export interface Cell {
@@ -193,26 +194,34 @@ export function compareSections(data: CompareResponse, topN: number): Section[] 
   ];
 }
 
-/** Markdown の表のセル(| と改行をそのまま出さない) */
-function mdCell(text: string): string {
-  return text.replace(/\|/g, "\\|").replace(/\n/g, " ");
-}
-
 /** 1つの表の Markdown */
 function tableMarkdown(table: Table): string[] {
-  const lines = [
-    `| ${table.headers.map(mdCell).join(" | ")} |`,
-    `| ${table.headers.map(() => "---").join(" | ")} |`,
-    ...table.rows.map((r) => `| ${r.map((c) => mdCell(c.text)).join(" | ")} |`),
-  ];
-  if (table.rows.length === 0) lines.push(`| ${table.headers.map((_, i) => (i === 0 ? "(なし)" : "")).join(" | ")} |`);
+  const lines = markdownTable(
+    table.headers,
+    table.rows.map((r) => r.map((c) => c.text)),
+  );
   if (table.note) lines.push("", table.note);
   return lines;
 }
 
-/** 画面の全ての表を Markdown にする(⑦。Claude に貼って判断してもらうため) */
+/** 先頭の「確認のお願い」で、確認してほしいこと */
+export const COMPARE_REVIEW_ITEMS: string[] = [
+  "買い候補・買い候補(業種分散)が市場の中央値に勝っているか(一番重視する点)",
+  "予測日数ごと・月ごとのぶれと、悪くなっている時期",
+  "業種の内訳の偏り(銀行業など)",
+  "件数・期間が少なく判断に使えない所",
+  "次に検討・評価した方が良いこと",
+];
+
+/** 画面の全ての表を Markdown にする(⑦。先頭に確認のお願いを入れ、Claude に貼って確認してもらうため) */
 export function compareMarkdown(data: CompareResponse, batch: BatchSettings, topN: number): string {
-  const lines: string[] = ["# 株価予測システム 精度の比較", "", ...conditionLines(data, batch).map((l) => `- ${l}`)];
+  const lines: string[] = [
+    ...reviewRequest("精度の比較", COMPARE_REVIEW_ITEMS),
+    "",
+    "## 条件",
+    "",
+    ...conditionLines(data, batch).map((l) => `- ${l}`),
+  ];
   for (const section of compareSections(data, topN)) {
     lines.push("", `## ${section.title}`);
     for (const table of section.tables) {
@@ -220,5 +229,5 @@ export function compareMarkdown(data: CompareResponse, batch: BatchSettings, top
       lines.push("", ...tableMarkdown(table));
     }
   }
-  return `${lines.join("\n")}\n`;
+  return joinLines(lines);
 }

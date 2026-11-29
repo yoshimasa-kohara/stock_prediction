@@ -354,7 +354,7 @@ DOWN = "0.4"  # 下がる予想の上昇確率(const.UP_PROB_THRESHOLD 未満)
 
 
 def _fill_down(b: _Breakdown) -> None:
-    """下がると予想した行を入れる(上昇予想の集計には入らない)。対象日は _fill と重ならない、1か月の中の3日
+    """下がると予想した行を入れる(上昇予測の集計には入らない)。対象日は _fill と重ならない、1か月の中の3日
     (同じ銘柄・予測日の予測は1つだけなので)。市場の中央値は、1日目 0.01、2日目 0.02、3日目はなし。"""
     days = [RANK_DAY - timedelta(days=12), RANK_DAY - timedelta(days=11), RANK_DAY - timedelta(days=10)]
     b.median(days[0] - timedelta(days=7), H5, "0.01")
@@ -374,7 +374,7 @@ def _fill_down(b: _Breakdown) -> None:
 
 
 def test_accuracy_stocks_all(client: TestClient, breakdown: _Breakdown) -> None:
-    """全銘柄(上昇予想。初期値): 上がると予想した検証済みの行を銘柄ごとに数え、件数の下限以上の銘柄を、
+    """全銘柄(上昇予測。初期値): 上がると予想した検証済みの行を銘柄ごとに数え、件数の下限以上の銘柄を、
     市場の中央値を上回った割合の高い順(同じなら騰落率の平均の高い順)に返す。下がると予想した行は数えない。"""
     _fill(breakdown)
     _fill_down(breakdown)
@@ -403,7 +403,7 @@ def test_accuracy_stocks_all(client: TestClient, breakdown: _Breakdown) -> None:
 
 
 def test_accuracy_stocks_down(client: TestClient, breakdown: _Breakdown) -> None:
-    """下降予想: 下がると予想した行だけを数え、的中率の高い順(同じなら騰落率の平均の低い順)に並べる。
+    """下降予測: 下がると予想した行だけを数え、的中率の高い順(同じなら騰落率の平均の低い順)に並べる。
     件数の下限は、下がると予想した件数に当てる。"""
     _fill(breakdown)
     _fill_down(breakdown)
@@ -422,7 +422,7 @@ def test_accuracy_stocks_down(client: TestClient, breakdown: _Breakdown) -> None
     # 並べ替えても順位は変えない
     sorted_body = client.get(f"/api/accuracy/stocks?horizon={H5}&period=ALL&direction=down&sort=code").json()
     assert [(r["code"], r["rank"]) for r in sorted_body["rows"]] == [("10010", 3), ("10020", 2), ("10030", 1)]
-    # 買い候補に入った日だけ(下降予想で買い候補に入ったのは 10010 の3件)
+    # 買い候補に入った日だけ(下降予測で買い候補に入ったのは 10010 の3件)
     top = client.get(f"/api/accuracy/stocks?horizon={H5}&period=ALL&direction=down&segment=top").json()
     assert [(r["code"], r["verified_count"]) for r in top["rows"]] == [("10010", 3)]
 
@@ -568,7 +568,7 @@ def test_accuracy_stocks_default_min_counts() -> None:
         ("sort=xxx", "並べ替えの指定が正しくありません(xxx)"),
         ("order=up", "order は asc か desc を指定してください"),
         ("offset=-1", "offset は 0 以上を指定してください"),
-        ("direction=all", "予想の向きが正しくありません"),
+        ("direction=all", "予測の向きが正しくありません"),
     ],
 )
 def test_accuracy_stocks_bad_params(client: TestClient, query: str, message: str) -> None:
@@ -635,13 +635,13 @@ def test_accuracy_sectors(client: TestClient, breakdown: _Breakdown) -> None:
 
 
 def test_accuracy_sectors_direction(client: TestClient, breakdown: _Breakdown) -> None:
-    """業種別の予想の向き: 選んだ向きの行だけを数える。上昇予想は全銘柄の市場の中央値を上回った割合の高い順、
-    下降予想は全銘柄の的中率の高い順。"""
+    """業種別の予想の向き: 選んだ向きの行だけを数える。上昇予測は全銘柄の市場の中央値を上回った割合の高い順、
+    下降予測は全銘柄の的中率の高い順。"""
     _fill(breakdown)
     _fill_down(breakdown)
     up = client.get(f"/api/accuracy/sectors?horizon={H5}&period=ALL").json()
     assert up["direction"] == "up"
-    # 上昇予想の数え方は _fill だけのときと同じ(卸売業 1.0 → 銀行業 4/6 → (不明) は割合がない)
+    # 上昇予測の数え方は _fill だけのときと同じ(卸売業 1.0 → 銀行業 4/6 → (不明) は割合がない)
     counts = [(r["sector33"], r["all"]["verified_count"]) for r in up["rows"]]
     assert counts == [("卸売業", 3), ("銀行業", 8), ("(不明)", 1)]
     down = client.get(f"/api/accuracy/sectors?horizon={H5}&period=ALL&direction=down").json()
@@ -664,7 +664,7 @@ def test_accuracy_sectors_unknown_code(client: TestClient, breakdown: _Breakdown
 
 @pytest.mark.parametrize(
     ("query", "message"),
-    [("horizon=7", "予測日数は"), ("period=X", "期間は"), ("direction=x", "予想の向きが正しくありません")],
+    [("horizon=7", "予測日数は"), ("period=X", "期間は"), ("direction=x", "予測の向きが正しくありません")],
 )
 def test_accuracy_sectors_bad_params(client: TestClient, query: str, message: str) -> None:
     res = client.get(f"/api/accuracy/sectors?{query}")

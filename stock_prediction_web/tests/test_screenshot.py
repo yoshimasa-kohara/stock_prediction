@@ -49,9 +49,9 @@ def test_build_shots_names() -> None:
     days = [date(2026, 1, 1)] * 70
     ctx = capture.CaptureContext(pred_days=days, detail_code="11110", lot_code="11120", lot_close=1000.0)
     shots = capture.build_shots(ctx)
-    # 11画面(04 は2枚、05 は3枚)
-    assert sorted({s.no for s in shots}) == [f"{n:02d}" for n in range(1, 12)]
-    assert len(shots) == 14
+    # 12画面(04 は2枚、05 は3枚、12 は2枚)
+    assert sorted({s.no for s in shots}) == [f"{n:02d}" for n in range(1, 13)]
+    assert len(shots) == 16
     assert "08_銘柄検索" in [s.name for s in shots]
     assert all(s.path().startswith("/") for s in shots)
 
@@ -91,7 +91,7 @@ def test_build_has_no_private_text(built: make_sample_db.SampleData) -> None:
 
 
 def test_build_values_are_plausible(built: make_sample_db.SampleData) -> None:
-    """的中率などが出来すぎの値にならない(50〜65% あたり)。上昇予想・下降予想の両方がある。"""
+    """的中率などが出来すぎの値にならない(50〜65% あたり)。上昇予測・下降予測の両方がある。"""
     from common import db
 
     with db.connect() as c:
@@ -117,6 +117,29 @@ def test_build_values_are_plausible(built: make_sample_db.SampleData) -> None:
     assert {const.RUN_STATUS_SUCCESS, const.RUN_STATUS_FAILED, const.RUN_STATUS_EMPTY} <= statuses
 
 
+def test_build_has_excluded_sectors_and_method_b(built: make_sample_db.SampleData) -> None:
+    """基準の日に除外の業種があり(「本日除外の業種」の2行を撮るため)、除外の業種に順位はなく、方式Bで並んでいる。"""
+    from common import db
+
+    with db.connect() as c:
+        excluded = c.execute(
+            "SELECT sector33_code FROM sector_strength WHERE pred_date = %s AND is_excluded",
+            (make_sample_db.BASE_DAY,),
+        ).fetchall()
+        ranked_excluded = c.execute(
+            "SELECT count(*) AS n FROM prediction p JOIN sector_strength s USING (pred_date, sector33_code)"
+            " WHERE s.is_excluded AND (p.buy_rank IS NOT NULL OR p.buy_rank_sector IS NOT NULL)"
+        ).fetchone()
+        missing = c.execute(
+            "SELECT count(*) AS n FROM prediction WHERE (horizon = %s) = (sector_rel_prob IS NULL)",
+            (const.MAIN_HORIZON,),
+        ).fetchone()
+    assert const.RANKING_METHOD == "B"
+    assert excluded
+    assert ranked_excluded is not None and ranked_excluded["n"] == 0
+    assert missing is not None and missing["n"] == 0
+
+
 def test_build_holdings_cover_judgments(built: make_sample_db.SampleData) -> None:
     """保有銘柄に、保有中・売却済み・買い増し(同じ銘柄の2回の購入)と、売却のダイアログの見本の300株がある。"""
     from common import db
@@ -129,3 +152,27 @@ def test_build_holdings_cover_judgments(built: make_sample_db.SampleData) -> Non
     codes = [r["code"] for r in open_rows]
     assert any(codes.count(c) > 1 for c in codes)
     assert len([r for r in open_rows if r["quantity"] == 300]) == 1
+
+
+def test_sector_trend_data_added_and_removed(built: make_sample_db.SampleData) -> None:
+    """業種の騰落を撮る間だけ足す架空の銘柄は、足すと多くの業種が5銘柄以上になり、消すと元の行数に戻る。"""
+    from common import db
+
+    assert all(d.name.startswith("サンプル") for d in make_sample_db.sector_extra_defs())
+    codes = make_sample_db.sector_extra_codes()
+    assert int(codes[0]) > max(int(s.code) for s in built.stocks) and int(codes[-1]) < 13000
+    with db.connect() as c:
+        before = make_sample_db.table_counts(c)
+        assert make_sample_db.add_sector_trend_data(c) == len(codes)
+        many = c.execute(
+            "SELECT count(*) AS n FROM (SELECT sector33_code FROM stock_master GROUP BY 1 HAVING count(*) >= 5) AS t"
+        ).fetchone()
+        verified = c.execute(
+            "SELECT avg(is_hit::int) AS r FROM prediction WHERE code = ANY(%s) AND verify_status = %s",
+            (codes, const.VERIFY_STATUS_VERIFIED),
+        ).fetchone()
+        make_sample_db.remove_sector_trend_data(c)
+        after = make_sample_db.table_counts(c)
+    assert many is not None and int(many["n"]) >= 25
+    assert verified is not None and 0.4 <= float(verified["r"]) <= 0.7
+    assert after == before

@@ -343,6 +343,30 @@ def test_ボリンジャーバンドの日数(monkeypatch: pytest.MonkeyPatch) -
     assert width.iloc[:24].isna().all() and width.iloc[-1] == pytest.approx(4 * last25.std() / last25.mean())
 
 
+def test_業種の勢いの特徴量は対象の市場の銘柄の中央値の差() -> None:
+    market = const.TARGET_MARKET_CODES[0]
+    df = pd.DataFrame(
+        {
+            "trade_date": pd.to_datetime(["2026-01-05"] * 6 + ["2026-01-06"] * 6),
+            # 5番目は業種がない。6番目は対象の市場の外(中央値には入れない)
+            "market_code": ([market] * 5 + ["0000"]) * 2,
+            "sector33_code": ["7050", "7050", "3050", "3050", None, "7050"] * 2,
+            "ret_20d": [0.10, 0.20, -0.10, 0.00, 0.05, 9.0, 0.0, 0.0, 0.2, 0.4, 0.1, 9.0],
+            "ret_60d": [0.30, 0.50, 0.00, 0.10, 0.20, 9.0, 0.1, 0.1, 0.1, 0.1, 0.1, 9.0],
+        }
+    ).assign(ret_1d=0.0, ret_5d=0.0)
+    result = features._market_features(df)
+    # 1日目の市場の中央値: 20日 0.05、60日 0.20。業種の中央値: 7050 は 0.15・0.40、3050 は -0.05・0.05
+    # 2日目の市場の中央値: 20日 0.10、60日 0.10。業種の中央値: 7050 は 0.00・0.10、3050 は 0.30・0.10
+    nan = np.nan
+    expected_20 = [0.10, 0.10, -0.10, -0.10, nan, 0.10, -0.10, -0.10, 0.20, 0.20, nan, -0.10]
+    expected_60 = [0.20, 0.20, -0.15, -0.15, nan, 0.20, 0.0, 0.0, 0.0, 0.0, nan, 0.0]
+    np.testing.assert_allclose(result["sector_mkt_ret_20d"].to_numpy(), expected_20, atol=1e-12)
+    np.testing.assert_allclose(result["sector_mkt_ret_60d"].to_numpy(), expected_60, atol=1e-12)
+    assert features.EXTRA_FEATURE_GROUPS["sector_trend"] == ["sector_mkt_ret_20d", "sector_mkt_ret_60d"]
+    assert not set(features.EXTRA_FEATURE_GROUPS["sector_trend"]) & set(features.FEATURE_NAMES)
+
+
 def test_クロスからの日数() -> None:
     nan = float("nan")
     short = pd.Series([nan, 1, 2, 3, 1, 1, 1, 5, 5, nan, nan, 2, 0])

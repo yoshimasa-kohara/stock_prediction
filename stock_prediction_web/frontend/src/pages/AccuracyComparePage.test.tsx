@@ -62,17 +62,22 @@ describe("精度の比較", () => {
     expect(urlsOf(calls, "/api/accuracy/compare")[0]).toBe("/api/accuracy/compare?period=1M");
   });
 
-  it("「Markdown でコピー」で、表の内容を Markdown にしてコピーする", async () => {
+  it("「Markdown でコピー(Claude で確認用)」で、確認のお願いと表の内容を Markdown にしてコピーする", async () => {
     const user = userEvent.setup();
     const writeText = vi.fn(() => Promise.resolve());
     vi.stubGlobal("isSecureContext", true);
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
     renderApp("/accuracy/compare", handler);
     await screen.findByRole("heading", { name: "⑥ 使ったモデル" });
-    await user.click(screen.getByRole("button", { name: "Markdown でコピー" }));
+    await user.click(screen.getByRole("button", { name: "Markdown でコピー(Claude で確認用)" }));
     expect(await screen.findByText("コピーしました")).toBeInTheDocument();
     const text = (writeText.mock.calls[0] as unknown as [string])[0];
-    expect(text).toContain("# 株価予測システム 精度の比較");
+    expect(text.startsWith("# 株価予測システム「精度の比較」の確認のお願い\n")).toBe(true);
+    expect(text).toContain("1. 買い候補・買い候補(業種分散)が市場の中央値に勝っているか(一番重視する点)");
+    expect(text).toContain("5. 次に検討・評価した方が良いこと");
+    expect(text.indexOf("5. 次に検討")).toBeLessThan(text.indexOf("## 条件"));
+    // ボタンの横に、貼り方の説明を出す
+    expect(screen.getByText(/そのまま Claude のチャットに貼ると、確認の依頼になります/)).toBeInTheDocument();
     expect(text).toContain("| 20日後(主) | 買い候補 | 2,280 | 74.7% | +6.2% | 81.3% | +6.8% | 57.9% | +1.8% | +28.7pt | +5.8pt | +1.9pt |");
     expect(text).toContain("### 買い候補(業種分散)");
   });
@@ -83,7 +88,7 @@ describe("精度の比較", () => {
     document.execCommand = vi.fn(() => false);
     renderApp("/accuracy/compare", handler);
     await screen.findByRole("heading", { name: "⑥ 使ったモデル" });
-    await user.click(screen.getByRole("button", { name: "Markdown でコピー" }));
+    await user.click(screen.getByRole("button", { name: "Markdown でコピー(Claude で確認用)" }));
     expect(await screen.findByText(/コピーできませんでした/)).toBeInTheDocument();
     expect((screen.getByRole("textbox", { name: "コピーする Markdown" }) as HTMLTextAreaElement).value).toContain(
       "## ① 比較表",
@@ -100,7 +105,7 @@ describe("精度の比較", () => {
         : undefined,
     );
     expect(await screen.findByText("検証結果はまだありません")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Markdown でコピー" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Markdown でコピー(Claude で確認用)" })).toBeDisabled();
   });
 
   it("API のエラーを出す", async () => {

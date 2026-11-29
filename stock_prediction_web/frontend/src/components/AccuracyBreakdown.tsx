@@ -30,13 +30,13 @@ function PeriodTabs({ label, value, onChange }: { label: string; value: string; 
   );
 }
 
-/** 予想の向きの切り替え(上昇予想・下降予想)。見た目は銘柄別の「対象」とそろえる */
+/** 予想の向きの切り替え(上昇予測・下降予測)。見た目は銘柄別の「対象」とそろえる */
 function DirectionTabs({ label, value, onChange }: { label: string; value: string; onChange: (v: string) => void }) {
   // API を再起動する前は、/api/settings にこの項目がない(タブを出さずに、画面は止めない)
   const directions = useSettings().web.accuracy_directions ?? {};
   return (
     <div className="cond flat">
-      予想の向き
+      予測の向き
       <Tabs label={label} items={Object.entries(directions).map(([v, l]) => ({ value: v, label: l }))} value={value} onChange={onChange} />
     </div>
   );
@@ -52,7 +52,7 @@ const SECTOR_INITIAL_SORT: Record<string, { key: string; order: Order }> = {
   down: { key: "all.hit_rate", order: "desc" },
 };
 
-/** 予想の向きの初期値(API を再起動する前で設定がなければ、上昇予想) */
+/** 予想の向きの初期値(API を再起動する前で設定がなければ、上昇予測) */
 function useDefaultDirection(): string {
   return useSettings().web.accuracy_direction_default ?? "up";
 }
@@ -62,8 +62,8 @@ function directionNote(direction: string, threshold: number, target: "stocks" | 
   const prefix = target === "sectors" ? "全銘柄の" : "";
   const order = target === "stocks" ? "初期の並びと順位" : "初期の並び";
   return direction === "down"
-    ? `下がると予想した日(上昇確率が${formatPercent(threshold)}未満)だけで数える。${order}は${prefix}的中率の高い順(同じなら${prefix}騰落率の平均の低い順)。`
-    : `上がると予想した日(上昇確率が${formatPercent(threshold)}以上)だけで数える。${order}は${prefix}市場の中央値を上回った割合の高い順(同じなら${prefix}騰落率の平均の高い順)。`;
+    ? `下がると予測した日(上昇確率が${formatPercent(threshold)}未満)だけで数える。${order}は${prefix}的中率の高い順(同じなら${prefix}騰落率の平均の低い順)。`
+    : `上がると予測した日(上昇確率が${formatPercent(threshold)}以上)だけで数える。${order}は${prefix}市場の中央値を上回った割合の高い順(同じなら${prefix}騰落率の平均の高い順)。`;
 }
 
 /** 文字の項目は、最初に押したとき小さい順(それ以外は大きい順) */
@@ -141,7 +141,7 @@ export function StockAccuracyPanel({ date, horizon }: PanelProps) {
           onChange={setSegment}
         />
       </div>
-      <DirectionTabs label="銘柄別の的中率の予想の向き" value={direction} onChange={onDirection} />
+      <DirectionTabs label="銘柄別の的中率の予測の向き" value={direction} onChange={onDirection} />
       <p className="info">
         件数が{formatInteger(minCount)}件以上の銘柄だけを出す
         {data && data.summary_date !== null ? `(${formatInteger(data.total)}銘柄)` : ""}。{web.accuracy_stock_page_size}
@@ -200,7 +200,7 @@ export function StockAccuracyPanel({ date, horizon }: PanelProps) {
       )}
       <p className="info">
         {directionNote(direction, batch.up_prob_threshold, "stocks")}
-        検証済みの予測を、答え合わせの日(対象日)の期間で数える。的中率は予想が当たった割合(上昇予想は上がった、下降予想は上がらなかった割合)。
+        検証済みの予測を、答え合わせの日(対象日)の期間で数える。的中率は予測が当たった割合(上昇予測は上がった、下降予測は上がらなかった割合)。
         予測株価の平均誤差率 = |予測株価 − 実際の株価| ÷ 実際の株価 の平均
       </p>
     </div>
@@ -261,7 +261,7 @@ export function SectorAccuracyPanel({ date, horizon }: PanelProps) {
       </h2>
       <PeriodTabs label="業種別の的中率の期間" value={period} onChange={setPeriod} />
       <DirectionTabs
-        label="業種別の的中率の予想の向き"
+        label="業種別の的中率の予測の向き"
         value={direction}
         onChange={(d) => {
           setDirection(d);

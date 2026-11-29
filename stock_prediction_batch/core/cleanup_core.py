@@ -79,6 +79,15 @@ def delete_old_rows(conn: psycopg.Connection[DictRow], target_date: date) -> dic
             (prediction_limit, const.VERIFY_STATUS_VERIFIED, const.VERIFY_STATUS_UNVERIFIABLE),
         )
         counts["予測・検証"] = cur.rowcount
+        # 業種の強さは、予測と同じ保持期間で、その予測日の予測が全て消えた日の分を消す
+        cur.execute(
+            """
+            DELETE FROM sector_strength s
+            WHERE s.pred_date < %s AND NOT EXISTS (SELECT 1 FROM prediction p WHERE p.pred_date = s.pred_date)
+            """,
+            (prediction_limit,),
+        )
+        counts["業種の強さ"] = cur.rowcount
         cur.execute("DELETE FROM run_history WHERE started_at < %s", (history_limit,))
         counts["実行履歴"] = cur.rowcount
         cur.execute("DELETE FROM daily_valuation WHERE trade_date < %s", (price_limit,))

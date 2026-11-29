@@ -8,7 +8,8 @@
   画面イメージは GitHub に公開するポートフォリオにも使うので、実在の会社名・人名・メールアドレス・PC のパスを入れない。
 - 基準の日(最新の予測日)は BASE_DAY。乱数の種を固定するので、毎回同じ値になる。
 - 予測の答え合わせ(prediction の検証用のカラムと、検証の集計テーブル)は、バッチの検証(core.verify_core.verify)で作る。
-  買い候補の順位はバッチの予測の関数(core.predict_core.rank_candidates など)で付ける。
+  買い候補の順位はバッチの予測の関数(core.predict_core.rank_candidates など)で付ける。並べ方はバッチの設定
+  (const.RANKING_METHOD。今は方式B)で、業種の強さと除外の業種はバッチの関数(core.sector_strength)で計算する。
 """
 
 import logging
@@ -30,6 +31,7 @@ import const
 from common import db
 from common.business_day import list_business_days_by_rule
 from common.logger import BatchLogger
+from core import sector_strength
 from core.predict_core import rank_candidates, rank_candidates_sector
 from core.verify_core import verify
 from screenshot.db_switch import check_test_db, use_test_db
@@ -69,20 +71,24 @@ MODEL_INTERVAL_WEEKS: int = 4
 # 予測のモデルの最初の学習の基準日
 FIRST_MODEL_DAY: date = date(2025, 10, 18)
 
-# 相場全体の、期間ごとの1日の平均の傾き(古い順。上げた時期と下げた時期を交互に入れ、直近は小幅に上げる)
+# 相場全体の、期間ごとの1日の平均の傾き(古い順。上げた時期と下げた時期を交互に入れる。1つの期間は約2か月)。
+# 最後の3つは、直近の期間の買い候補の的中率が偏らない(50〜65% あたりになる)ように決めた
 MARKET_DRIFTS: list[float] = [
-    0.0005, -0.0004, 0.0008, -0.0007, 0.0004, 0.0009, 0.0006, -0.0005, 0.0007, -0.0003, 0.0001, 0.0001,
+    0.0005, -0.0004, 0.0008, -0.0007, 0.0004, 0.0009, 0.0006, -0.0005, 0.0007, 0.0010, -0.0014, 0.0012,
 ]  # fmt: skip
 
 # 銘柄ごとの値動きの、前の日の位置を残す割合(1 に近いほど、一方向の動きが続く)
 IDIO_KEEP: float = 0.97
 
 # 予測の作り方の係数。上昇確率 = シグモイド(PROB_SCALE × (FUTURE_WEIGHT × 実際の値動き + LATENT_WEIGHT × 銘柄ごとの
-# ゆっくり変わる値 + NOISE_WEIGHT × ばらつき))。実際の値動きの重みで、的中率が 50〜65% あたりになるようにした
+# ゆっくり変わる値 + NOISE_WEIGHT × ばらつき))。市場比と業種比の確率(買い候補の順位に使う)は、実際の値動き
+# (市場の中央値、業種の中央値との差)の重みを REL_FUTURE_WEIGHT にする。これらの重みで、的中率(特に20日後の買い候補の
+# 全期間・直近1か月・順位別の1〜5位)が 50〜65% あたりになるようにした
 PROB_SCALE: float = 0.38
-FUTURE_WEIGHT: float = 0.17
-LATENT_WEIGHT: float = 0.85
-NOISE_WEIGHT: float = 0.45
+FUTURE_WEIGHT: float = 0.20
+REL_FUTURE_WEIGHT: float = 0.30
+LATENT_WEIGHT: float = 0.95
+NOISE_WEIGHT: float = 0.52
 LATENT_KEEP: float = 0.92
 
 # =====================================================================
@@ -224,6 +230,17 @@ STOCK_DEFS: list[StockDef] = [
     StockDef("サンプル介護", "9050", GROWTH, PROFILE_LOSS_SHRINK),
 ]
 
+# 業種の騰落(画面12)を撮る間だけ足す銘柄の数(33業種コード → 数)。上の一覧だけでは、ほとんどの業種が銘柄数5未満
+# (灰色の文字)になるため。少ない業種も残して灰色の文字も写るように、ここにない業種には足さない。
+# ほかの画面の値が変わらないように、撮った後に消す(add_sector_trend_data、remove_sector_trend_data)
+SECTOR_EXTRA_COUNTS: dict[str, int] = {
+    "0050": 5, "2050": 4, "3050": 5, "3100": 4, "3200": 5, "3250": 5, "3350": 4, "3400": 4, "3450": 4, "3500": 5,
+    "3550": 4, "3600": 5, "3650": 4, "3700": 4, "3750": 4, "3800": 5, "4050": 4, "5050": 5, "5200": 4, "5250": 3,
+    "6050": 4, "6100": 5, "7050": 4, "7100": 5, "7200": 4, "8050": 5, "9050": 5,
+}  # fmt: skip
+# 足す銘柄の最初の銘柄コード(1ずつ増やす。画面に写るのは業種名だけ。実在の銘柄がない 11110〜12999 の中)
+SECTOR_EXTRA_FIRST_CODE: int = 12000
+
 # 実行履歴の失敗の行に入れる、エラーの内容(架空のもの)
 FAILED_MESSAGE: str = "J-Quants の API がタイムアウトしました(架空のエラー)。3回やり直しても応答がありません"
 
@@ -306,7 +323,7 @@ def tick_round(price: float) -> float:
     return max(unit, round(price / unit) * unit)
 
 
-def make_stocks(rng: np.random.Generator, days: list[date]) -> list[Stock]:
+def make_stocks(rng: np.random.Generator, days: list[date], defs: list[StockDef] = STOCK_DEFS) -> list[Stock]:
     """銘柄と株価日足を作る。市場全体・業種・銘柄ごとの値動きを足し合わせ、最後の終値が業種の範囲に入るようにする。"""
     n = len(days)
     # 相場全体の値動き。期間を MARKET_DRIFTS の数に分け、期間ごとの平均の傾きを決める(ばらつきは乱数)
@@ -315,7 +332,7 @@ def make_stocks(rng: np.random.Generator, days: list[date]) -> list[Stock]:
         market[idx] += drift - market[idx].mean()
     sector_moves = {code: rng.normal(0, 0.006, n) for code in SECTORS}
     stocks: list[Stock] = []
-    for i, d in enumerate(STOCK_DEFS):
+    for i, d in enumerate(defs):
         _name, lo, hi, per, pbr, margin, vol = SECTORS[d.sector]
         vol *= 1.3 if d.market == GROWTH else 1.0
         beta = rng.uniform(0.7, 1.3)
@@ -453,7 +470,8 @@ def insert_models(conn: psycopg.Connection[DictRow], versions: list[date]) -> No
     for v in versions:
         ver = v.strftime("%Y%m%d")
         for h in const.PREDICT_HORIZONS:
-            for model_type in const.MODEL_TYPES:
+            main_only = const.MAIN_ONLY_MODEL_TYPES if h == const.MAIN_HORIZON else []
+            for model_type in [*const.MODEL_TYPES, *main_only]:
                 rows.append(
                     (ver, h, model_type, v, v.replace(year=v.year - const.TRAIN_PERIOD_YEARS), v - timedelta(days=1),
                      1_850_000 + (v.toordinal() % 97) * 1000, '["ret_5", "ret_20", "ma_gap_25", "volume_ratio_20"]',
@@ -475,6 +493,25 @@ def sigmoid(x: np.ndarray) -> np.ndarray:
     return result
 
 
+def make_sector_strength(days: list[date], pred_days: list[date], stocks: list[Stock]) -> dict[date, pd.DataFrame]:
+    """予測日ごとの業種の強さ(バッチの compute_sector_strength で、架空の株価から計算する)。"""
+    close = np.array([s.close for s in stocks])
+    sectors = [s.d.sector for s in stocks]
+    result: dict[date, pd.DataFrame] = {}
+    for d in pred_days:
+        t = days.index(d)
+        ret = close[:, t] / close[:, t - const.SECTOR_EXCLUDE_DAYS] - 1
+        day = pd.DataFrame({sector_strength.COL_SECTOR: sectors, sector_strength.ret_column(): ret})
+        result[d] = sector_strength.compute_sector_strength(day)
+    return result
+
+
+def insert_sector_strength(conn: psycopg.Connection[DictRow], strengths: dict[date, pd.DataFrame]) -> None:
+    with conn.transaction(), conn.cursor() as cur:
+        for d, strength in strengths.items():
+            sector_strength.save_sector_strength(cur, d, strength)
+
+
 def make_predictions(
     rng: np.random.Generator,
     days: list[date],
@@ -482,12 +519,17 @@ def make_predictions(
     future_days: list[date],
     stocks: list[Stock],
     versions: list[date],
+    strengths: dict[date, pd.DataFrame] | None = None,
 ) -> list[tuple[object, ...]]:
-    """予測(上昇確率・市場比の確率・予測株価・買い候補の順位)を作る。
+    """予測(上昇確率・市場比の確率・業種比の確率・予測株価・買い候補の順位)を作る。
 
     上昇確率・市場比の確率は、実際のその後の値動き(株価がまだない日は乱数)と、銘柄ごとにゆっくり変わる値と、
-    ばらつきから作る。買い候補の順位は、バッチの予測と同じ関数(rank_candidates、rank_candidates_sector)で付ける。
+    ばらつきから作る。業種比の確率(主となる日数だけ)は、同じ業種の中央値との差から同じように作る。
+    買い候補の順位は、バッチの予測と同じ関数(rank_candidates、rank_candidates_sector)で付け、
+    strengths を渡した場合は、その日の除外の業種を外す。
     """
+    # 業種比の確率のばらつきは別の乱数にする(ほかの値が、業種比の確率を作る前と同じになるように)
+    sector_rng = np.random.default_rng(SEED + 2)
     all_days = days + future_days
     close = np.array([s.close for s in stocks])  # 銘柄 × 営業日
     vols = np.array([s.vol for s in stocks])
@@ -507,7 +549,7 @@ def make_predictions(
         )
         boosted = 0.8 * latent + 0.6 * sector_latent[sector_of]
         for name, (last_n, add) in LATENT_BOOSTS.items():
-            if k >= len(pred_days) - last_n:
+            if name in names and k >= len(pred_days) - last_n:
                 boosted[names.index(name)] += add
         day_bias = rng.normal(0, 0.08)
         version = max(v for v in versions if v < d).strftime("%Y%m%d")
@@ -523,27 +565,43 @@ def make_predictions(
             noise = rng.normal(0, 1, len(stocks))
             up = sigmoid(PROB_SCALE * (FUTURE_WEIGHT * z + LATENT_WEIGHT * boosted + NOISE_WEIGHT * noise) + day_bias)
             noise_rel = rng.normal(0, 1, len(stocks))
-            relp = sigmoid(PROB_SCALE * (FUTURE_WEIGHT * rel + LATENT_WEIGHT * boosted + NOISE_WEIGHT * noise_rel))
+            relp = sigmoid(PROB_SCALE * (REL_FUTURE_WEIGHT * rel + LATENT_WEIGHT * boosted + NOISE_WEIGHT * noise_rel))
             base = close[:, t]
+            sector_relp = np.full(len(stocks), np.nan)
+            if h == const.MAIN_HORIZON:
+                sector_median = pd.Series(rel).groupby(sector_of).transform("median").to_numpy()
+                noise_sector = sector_rng.normal(0, 1, len(stocks))
+                sector_relp = sigmoid(
+                    PROB_SCALE
+                    * (
+                        REL_FUTURE_WEIGHT * (rel - sector_median)
+                        + LATENT_WEIGHT * boosted
+                        + NOISE_WEIGHT * noise_sector
+                    )
+                )
             expected = (up - 0.5) * 2 * vols * math.sqrt(h) * 0.9 + rng.normal(0, 0.002, len(stocks))
             per_h[h] = pd.DataFrame(
                 {
                     "code": [s.code for s in stocks],
                     "up_prob": np.round(np.clip(up, 0.05, 0.95), 4),
                     "rel_prob": np.round(np.clip(relp, 0.05, 0.95), 4),
+                    "sector_rel_prob": np.round(np.clip(sector_relp, 0.05, 0.95), 4),
                     "pred_price": np.round(base * (1 + expected), 4),
                     "base_price": base,
                     "sector33_code": [s.d.sector for s in stocks],
                 }
             )
         main = per_h[const.MAIN_HORIZON]
-        ranks = rank_candidates(main)
-        ranks_sector = rank_candidates_sector(main)
+        excluded = set() if strengths is None else sector_strength.excluded_codes(strengths[d])
+        ranks = rank_candidates(main, excluded)
+        ranks_sector = rank_candidates_sector(main, excluded)
         for h, df in per_h.items():
             target = all_days[t + h]
             for r in df.itertuples(index=False):
                 rows.append(
-                    (r.code, d, h, target, r.up_prob, r.rel_prob, r.pred_price, r.base_price, version,
+                    (r.code, d, h, target, r.up_prob, r.rel_prob,
+                     None if pd.isna(r.sector_rel_prob) else r.sector_rel_prob,
+                     r.pred_price, r.base_price, version,
                      r.sector33_code, ranks.get(r.code), ranks_sector.get(r.code))
                 )  # fmt: skip
     return rows
@@ -554,8 +612,8 @@ def insert_predictions(conn: psycopg.Connection[DictRow], rows: list[tuple[objec
         conn.transaction(),
         conn.cursor() as cur,
         cur.copy(
-            "COPY prediction (code, pred_date, horizon, target_date, up_prob, rel_prob, pred_price, base_price,"
-            " model_version, sector33_code, buy_rank, buy_rank_sector) FROM STDIN"
+            "COPY prediction (code, pred_date, horizon, target_date, up_prob, rel_prob, sector_rel_prob,"
+            " pred_price, base_price, model_version, sector33_code, buy_rank, buy_rank_sector) FROM STDIN"
         ) as copy,
     ):
         for row in rows:
@@ -904,6 +962,76 @@ def insert_run_history(conn: psycopg.Connection[DictRow], days: list[date]) -> i
     return len(rows)
 
 
+def sector_extra_defs() -> list[StockDef]:
+    """業種の騰落を撮る間だけ足す銘柄の定義。"""
+    sectors = [code for code, n in SECTOR_EXTRA_COUNTS.items() for _ in range(n)]
+    return [StockDef(f"サンプル追加{i + 1:03d}", sector, PRIME) for i, sector in enumerate(sectors)]
+
+
+def sector_extra_codes() -> list[str]:
+    """業種の騰落を撮る間だけ足す銘柄の銘柄コード。"""
+    return [str(SECTOR_EXTRA_FIRST_CODE + i) for i in range(len(sector_extra_defs()))]
+
+
+def add_sector_trend_data(conn: psycopg.Connection[DictRow]) -> int:
+    """業種の騰落を撮るための架空の銘柄(銘柄マスタ、株価日足、予測と答え合わせ)を足し、足した銘柄の数を返す。
+
+    検証の集計テーブルは作り直さない(業種の騰落は daily_price と prediction を読み、集計テーブルは読まない)。
+    """
+    remove_sector_trend_data(conn)
+    days = [r["d"] for r in conn.execute("SELECT DISTINCT trade_date AS d FROM daily_price ORDER BY 1")]
+    pred_days = [r["d"] for r in conn.execute("SELECT DISTINCT pred_date AS d FROM prediction ORDER BY 1")]
+    future_days = [d for d in list_business_days_by_rule(PRICE_START, CALENDAR_END) if d > BASE_DAY]
+    # 乱数の種を build と同じにして STOCK_DEFS の後ろに足すと、元の銘柄と、相場全体・業種の値動きが同じになる
+    stocks = make_stocks(np.random.default_rng(SEED), days, STOCK_DEFS + sector_extra_defs())[len(STOCK_DEFS) :]
+    codes = sector_extra_codes()
+    for s, code in zip(stocks, codes, strict=True):
+        s.code = code
+    with conn.transaction(), conn.cursor() as cur:
+        cur.executemany(
+            """
+            INSERT INTO stock_master (code, name, sector33_code, sector33_name, scale_category, market_code,
+                                      market_name, applied_date)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+            """,
+            [
+                (s.code, s.d.name, s.d.sector, SECTORS[s.d.sector][0], SCALE_BY_MARKET[s.d.market], s.d.market,
+                 MARKETS[s.d.market], BASE_DAY)
+                for s in stocks
+            ],
+        )  # fmt: skip
+        with cur.copy("COPY daily_price (trade_date, code, close, adj_factor) FROM STDIN") as copy:
+            for s in stocks:
+                for k, d in enumerate(days):
+                    copy.write_row((d, s.code, float(s.close[k]), 1))
+    rows = make_predictions(
+        np.random.default_rng(SEED + 1), days, pred_days, future_days, stocks, model_versions(pred_days)
+    )
+    # 買い候補の順位(最後の2つの値)は付けない
+    insert_predictions(conn, [(*row[:-2], None, None) for row in rows])
+    conn.execute(
+        """
+        UPDATE prediction p
+        SET actual_price = d.close, change_rate = d.close / p.base_price - 1,
+            is_hit = ((p.up_prob >= %s) = (d.close > p.base_price)), verify_status = %s
+        FROM daily_price d
+        WHERE p.code = ANY(%s) AND d.code = p.code AND d.trade_date = p.target_date
+        """,
+        (const.UP_PROB_THRESHOLD, const.VERIFY_STATUS_VERIFIED, codes),
+    )
+    return len(stocks)
+
+
+def remove_sector_trend_data(conn: psycopg.Connection[DictRow]) -> None:
+    """add_sector_trend_data で足した行を消す(本番の DB では止める)。"""
+    check_test_db(conn)
+    codes = sector_extra_codes()
+    with conn.transaction():
+        conn.execute("DELETE FROM prediction WHERE code = ANY(%s)", (codes,))
+        conn.execute("DELETE FROM daily_price WHERE code = ANY(%s)", (codes,))
+        conn.execute("DELETE FROM stock_master WHERE code = ANY(%s)", (codes,))
+
+
 def table_counts(conn: psycopg.Connection[DictRow]) -> dict[str, int]:
     """テーブルごとの行数。"""
     names = [
@@ -930,7 +1058,9 @@ def build(conn: psycopg.Connection[DictRow]) -> SampleData:
     insert_master_and_prices(conn, days, stocks, index)
     versions = model_versions(pred_days)
     insert_models(conn, versions)
-    insert_predictions(conn, make_predictions(rng, days, pred_days, future_days, stocks, versions))
+    strengths = make_sector_strength(days, pred_days, stocks)
+    insert_sector_strength(conn, strengths)
+    insert_predictions(conn, make_predictions(rng, days, pred_days, future_days, stocks, versions, strengths))
     run_verify(conn, days)
     fin_map = insert_financials(rng, conn, stocks)
     insert_valuation_and_earnings(conn, pred_days, stocks, fin_map)

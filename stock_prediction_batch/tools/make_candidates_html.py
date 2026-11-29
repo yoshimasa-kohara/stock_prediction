@@ -39,6 +39,7 @@ from core.notify_core import (
     is_blue_note,
     valuation_notes_on,
 )
+from core.sector_strength import weak_sector_notes_on
 
 LABEL: str = "画面のHTML"
 _WEEKDAYS: str = "月火水木金土日"
@@ -228,6 +229,7 @@ def add_notes(conn: psycopg.Connection[DictRow], day: Day) -> None:
     }
     trends = trendline_notes_on(conn, day.pred_date, codes)
     valuations = valuation_notes_on(conn, day.pred_date, codes)
+    weak_sectors = weak_sector_notes_on(conn, day.pred_date, codes)
     for r in day.rows:
         f = flags.get(r.code)
         if f is not None and f["upper_limit_flag"]:
@@ -239,6 +241,7 @@ def add_notes(conn: psycopg.Connection[DictRow], day: Day) -> None:
         r.notes.extend(crosses.get(r.code, []))
         r.notes.extend(trends.get(r.code, []))
         r.notes.extend(valuations.get(r.code, []))
+        r.notes.extend(weak_sectors.get(r.code, []))
 
 
 # =====================================================================

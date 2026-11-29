@@ -38,6 +38,14 @@ from core.market_state_core import (
     load_market_state,
     market_state_text,
 )
+from core.sector_strength import (
+    ExcludedSector,
+    excluded_line,
+    exclusion_note,
+    is_weak_sector_note,
+    load_excluded_sectors,
+    weak_sector_notes_on,
+)
 from core.trendline import NOTE_SUPPORT_PREFIX, days_ago_text
 from core.verify_core import find_calibration_warnings
 
@@ -80,6 +88,10 @@ _SEGMENT_LABELS: dict[str, str] = {
     const.SEGMENT_HIGH_PROB: "上昇確率が高い銘柄(70%以上)",
 }
 _RANKING_LABELS: dict[str, str] = {
+    "B": (
+        f"市場比と業種比の確率の順位を{const.BLEND_WEIGHT_REL * 10:.0f}:{(1 - const.BLEND_WEIGHT_REL) * 10:.0f}"
+        "で混ぜた点数が高い順(上昇確率50%以上・見込みプラス)"
+    ),
     "R": "市場比の確率が高い順(上昇確率50%以上・見込みプラス)",
     "A": "上昇確率が高い順",
     "C": "上昇確率で足切りして予測リターンが高い順",
@@ -116,7 +128,8 @@ BLUE_NOTES: frozenset[str] = frozenset({NOTE_DEAD_SHORT, NOTE_DEAD_MID, NOTE_DEF
 def is_blue_note(note: str) -> bool:
     """青(悪い材料)で表示する備考か。色のルール: 赤 = 良い・上がる、青 = 悪い・下がる。
 
-    デッドクロス・赤字予想(BLUE_NOTES)、下値支持線の下抜け、損切りライン、ストップ安。
+    デッドクロス・赤字予想(BLUE_NOTES)、下値支持線の下抜け、損切りライン、ストップ安、
+    業種が弱い(除外の業種の銘柄。評価の改善案 A1-10-4)。
     これ以外(流動性注意・「MM/DD の終値」を除く)は赤(良い材料)。
     """
     # デッドクロスは「中長期デッドクロス発生(本日)」のように起きた日が付くので、先頭で判定する
@@ -126,6 +139,7 @@ def is_blue_note(note: str) -> bool:
         or note == stop_loss_note()
         or note.startswith(NOTE_SUPPORT_PREFIX)
         or note.startswith((NOTE_DEAD_SHORT, NOTE_DEAD_MID))
+        or is_weak_sector_note(note)
     )
 
 
@@ -310,6 +324,10 @@ class NotifyData:
     market_state: MarketState | None = None
     # 日経平均の向き(10・20・60日)。出さない日は None
     index_trend: IndexTrend | None = None
+    # 除外の業種(業種の強さの低い順。評価の改善案 A1-10-4)。除外がない日は空、sector_strength に行がない日は None
+    excluded_sectors: list[ExcludedSector] | None = None
+    # その日の買い候補の並べ方の方式(used_ranking_method)
+    ranking_method: str = const.RANKING_METHOD
 
 
 # =====================================================================
@@ -405,6 +423,18 @@ def add_trendline_notes(
         h.notes.extend(by_code.get(h.code, []))
 
 
+def add_weak_sector_notes(
+    conn: psycopg.Connection[DictRow], target_date: date, candidates: list[Candidate], holdings: list[Holding]
+) -> None:
+    """買い候補と保有銘柄の備考に、業種が弱い(その日の除外の業種に入っている銘柄)を足す(評価の改善案 A1-10-4)。"""
+    codes = sorted({c.code for c in candidates} | {h.code for h in holdings})
+    by_code = weak_sector_notes_on(conn, target_date, codes)
+    for c in candidates:
+        c.notes.extend(by_code.get(c.code, []))
+    for h in holdings:
+        h.notes.extend(by_code.get(h.code, []))
+
+
 def add_valuation_notes(
     conn: psycopg.Connection[DictRow], target_date: date, candidates: list[Candidate], holdings: list[Holding]
 ) -> None:
@@ -471,8 +501,8 @@ def judge_holding(
 
 def _predictions_by_code(conn: psycopg.Connection[DictRow], target_date: date) -> dict[str, dict[int, Any]]:
     rows = conn.execute(
-        "SELECT code, horizon, up_prob, rel_prob, pred_price, base_price, buy_rank, buy_rank_sector, sector33_code,"
-        " model_version FROM prediction WHERE pred_date = %s",
+        "SELECT code, horizon, up_prob, rel_prob, sector_rel_prob, pred_price, base_price, buy_rank, buy_rank_sector,"
+        " sector33_code, model_version FROM prediction WHERE pred_date = %s",
         (target_date,),
     ).fetchall()
     result: dict[str, dict[int, Any]] = {}
@@ -484,6 +514,26 @@ def _predictions_by_code(conn: psycopg.Connection[DictRow], target_date: date) -
 def _horizon_values(row: Any) -> HorizonValues:
     """prediction の1行から、(市場比の確率, 上昇確率, 予測株価)を取り出す。"""
     return (Decimal(row["rel_prob"]), Decimal(row["up_prob"]), Decimal(row["pred_price"]))
+
+
+def used_ranking_method(preds: dict[str, dict[int, Any]]) -> str:
+    """その日の買い候補の並べ方の方式(メールと画面の「順位付け」に出す)。
+
+    方式B は、主となる日数の業種比の確率がある日だけ。ない日(業種比用のモデルがなく方式R に切り替えた日と、
+    方式B を入れる前の予測)は方式R。RANKING_METHOD が B 以外のときは RANKING_METHOD のまま。
+    """
+    if const.RANKING_METHOD != "B":
+        return const.RANKING_METHOD
+    has_sector = any(
+        (row := by_h.get(const.MAIN_HORIZON)) is not None and row["sector_rel_prob"] is not None
+        for by_h in preds.values()
+    )
+    return "B" if has_sector else "R"
+
+
+def ranking_label(method: str) -> str:
+    """並べ方の方式の説明(例: 市場比の確率が高い順(上昇確率50%以上・見込みプラス))。"""
+    return _RANKING_LABELS.get(method, method)
 
 
 def load_notify_data(conn: psycopg.Connection[DictRow], target_date: date) -> NotifyData:
@@ -602,6 +652,8 @@ def load_notify_data(conn: psycopg.Connection[DictRow], target_date: date) -> No
     add_trendline_notes(conn, target_date, listed, holdings)
     # 手順3、手順5: 割安さ・稼ぐ力(買い候補と保有銘柄の備考)
     add_valuation_notes(conn, target_date, listed, holdings)
+    # 手順3、手順5: 業種が弱い(その日の除外の業種の銘柄。今の備考の後ろ。評価の改善案 A1-10-4)
+    add_weak_sector_notes(conn, target_date, listed, holdings)
 
     # 手順6: 的中率と、上昇確率のずれ
     accuracy = [
@@ -617,11 +669,12 @@ def load_notify_data(conn: psycopg.Connection[DictRow], target_date: date) -> No
         target_date, model_version, len(preds), candidates, holdings, accuracy, warnings,
         candidates_sector=candidates_sector, market_state=load_market_state(conn, target_date),
         index_trend=load_index_trend(conn, target_date),
+        excluded_sectors=load_excluded_sectors(conn, target_date), ranking_method=used_ranking_method(preds),
     )  # fmt: skip
 
 
 # =====================================================================
-# メールの本文(手順7)
+# メールの本文
 # =====================================================================
 
 
@@ -696,6 +749,25 @@ def _fallback_note_html(candidates: list[Candidate]) -> list[str]:
     if note is None:
         return []
     return [f'<div style="font-size:12px;font-weight:bold;color:{_ORANGE};margin-bottom:6px;">{_e(note)}</div>']
+
+
+def sector_exclusion_lines(excluded: list[ExcludedSector] | None) -> list[str]:
+    """買い候補の見出しの下に出す2行(本日除外の業種、業種の強さの説明)。sector_strength に行がない日は出さない。"""
+    if excluded is None:
+        return []
+    return [excluded_line(excluded), exclusion_note()]
+
+
+def _sector_exclusion_html(excluded: list[ExcludedSector] | None) -> list[str]:
+    """2行(HTML)。1行目は全体を青の文字(太字にしない)、2行目は相場の状態の※の注意書きと同じ見た目。"""
+    lines = sector_exclusion_lines(excluded)
+    if not lines:
+        return []
+    first, note = lines
+    return [
+        f'<div style="font-size:13px;color:{_BLUE};margin-bottom:2px;">{_e(first)}</div>',
+        f'<div style="font-size:12px;color:{_GRAY_TEXT};margin-bottom:6px;">{_e(note)}</div>',
+    ]
 
 
 def index_block_title(target_date: date) -> str:
@@ -924,8 +996,9 @@ def build_html(data: NotifyData, subject: str, is_backfill: bool) -> str:
 
     # 買い候補
     out.append(_SECTION.format(m="20px 0 4px", t=_e(candidate_title())))
+    out += _sector_exclusion_html(data.excluded_sectors)
     out += _fallback_note_html(data.candidates)
-    method = _RANKING_LABELS.get(const.RANKING_METHOD, const.RANKING_METHOD)
+    method = ranking_label(data.ranking_method)
     out.append(
         f'<div style="font-size:12px;color:{_GRAY_TEXT};margin-bottom:6px;">'
         f"主となる日数: {const.MAIN_HORIZON}営業日後 / 順位付け: {_e(method)}</div>"
@@ -1052,7 +1125,8 @@ def build_text(data: NotifyData, is_backfill: bool) -> str:
         *market_state_lines(data.market_state, data.index_trend),
         "",
         f"■ 買い候補(上位{const.BUY_CANDIDATE_COUNT}銘柄。主となる日数: {const.MAIN_HORIZON}営業日後、"
-        f"順位付け: {_RANKING_LABELS.get(const.RANKING_METHOD, const.RANKING_METHOD)})",
+        f"順位付け: {ranking_label(data.ranking_method)})",
+        *sector_exclusion_lines(data.excluded_sectors),
     ]
 
     def probs(by: dict[int, HorizonValues]) -> str:

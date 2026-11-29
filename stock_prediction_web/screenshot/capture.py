@@ -9,7 +9,9 @@
   (1) make_sample_db で、テスト用の DB(stock_prediction_test)に架空の値を入れる
   (2) テスト用の DB につないだ API を、このプロセスの中でポート CAPTURE_PORT(8081)で起動する
       (本番の Windows のサービス(8080)は止めない・触らない。ログは一時フォルダに出す)
-  (3) Playwright(プレイライト)の Chromium で各画面を開き、操作して、ページの中だけを撮る
+  (3) Playwright(プレイライト)の Chromium で各画面を開き、操作して、グラフが描き終わるのを待ってから、
+      ページの中だけを撮る(グラフのアニメーションは「動きを減らす」の設定で止める)
+      (12 業種の騰落を撮る間だけ架空の銘柄を足し、撮った後に消す。ほかの画面の値は変わらない)
   (4) API を止める
 出力先: OUTPUT_DIR の 画面イメージ_NN_画面名_PC.png(幅1366・倍率1)・_スマホ.png(幅390・倍率2)
 
@@ -18,6 +20,7 @@
 
 import argparse
 import logging
+import os
 import re
 import tempfile
 import threading
@@ -54,6 +57,24 @@ CAPTURE_RUNNING_STALE_HOURS: int = 24 * 365 * 100
 LOAD_TIMEOUT_MS: int = 60_000
 # 読み込みが終わった後、チャートなどの描画を待つ時間(ミリ秒)
 SETTLE_MS: int = 800
+# グラフ(Recharts)の描き終わりを確かめる間隔と、形が変わらないことを続けて確かめる回数
+CHART_POLL_MS: int = 100
+CHART_STABLE_COUNT: int = 5
+# グラフの描き終わりを待つ最大の時間(秒)。過ぎたらエラーにする(描きかけの画像を残さない)
+CHART_TIMEOUT_SEC: float = 20.0
+# グラフの今の状態を返す JavaScript。drawing は、アニメーションで描いている途中の線の数
+# (Recharts は、描いている間だけ、線の stroke-dasharray を「見えている長さpx 残りの長さpx」にする。
+#  描き終わると属性がなくなるか、点線の指定「5 4」のような px のない値に戻る)。
+# shape は、グラフの中の図形の形(変わらなくなったことを確かめる)
+CHART_STATE_JS: str = """() => {
+  const lines = [...document.querySelectorAll('.recharts-line-curve')];
+  const shapes = [...document.querySelectorAll('.recharts-wrapper :is(path, rect, circle)')];
+  const attrs = ['d', 'stroke-dasharray', 'x', 'y', 'width', 'height', 'cx', 'cy', 'r'];
+  return {
+    drawing: lines.filter(p => (p.getAttribute('stroke-dasharray') || '').includes('px')).length,
+    shape: shapes.map(e => attrs.map(a => e.getAttribute(a)).join(',')).join(';'),
+  };
+}"""
 
 # 銘柄詳細で撮る銘柄(備考が3つ出て、業績予想の上方修正の履歴も出る銘柄)
 DETAIL_STOCK_NAME: str = "サンプル電力"
@@ -65,7 +86,7 @@ CHART_HOVER_RATE: float = 0.78
 class Shot:
     """1つの画面イメージ。"""
 
-    no: str  # 画面の番号(01〜11)
+    no: str  # 画面の番号(01〜12)
     name: str  # ファイル名の画面名の部分(例: 01_トップ)
     path: Callable[[], str]  # 開く URL のパス
     action: Callable[[Page], None] | None = None  # 開いた後の操作
@@ -87,6 +108,24 @@ def wait_loaded(page: Page) -> None:
     page.wait_for_load_state("networkidle", timeout=LOAD_TIMEOUT_MS)
     page.wait_for_function("() => document.querySelectorAll('.loading').length === 0", timeout=LOAD_TIMEOUT_MS)
     page.wait_for_timeout(SETTLE_MS)
+
+
+def wait_charts_drawn(page: Page) -> None:
+    """グラフのアニメーションが終わるまで待つ(グラフがない画面は、すぐに終わる)。
+
+    描いている途中の線がなく、図形の形が CHART_STABLE_COUNT 回続けて変わらなければ、描き終わったとする。
+    ブラウザーの時計は固定しているので、時間はこちら(Python)で測る。
+    """
+    deadline = time_mod.monotonic() + CHART_TIMEOUT_SEC
+    previous: str | None = None
+    stable = 0
+    while stable < CHART_STABLE_COUNT:
+        if time_mod.monotonic() > deadline:
+            raise RuntimeError(f"グラフの描画が {CHART_TIMEOUT_SEC:.0f} 秒で終わりませんでした: {page.url}")
+        page.wait_for_timeout(CHART_POLL_MS)
+        state = page.evaluate(CHART_STATE_JS)
+        stable = stable + 1 if state["drawing"] == 0 and state["shape"] == previous else 0
+        previous = str(state["shape"])
 
 
 def open_calendar(page: Page) -> None:
@@ -153,8 +192,28 @@ def show_sold_chart(page: Page) -> None:
     show_sold(page)
     page.get_by_role("button", name=re.compile("のチャート$")).first.click()
     # ダイアログの中のチャート(lightweight-charts の canvas)が描かれるまで待つ
-    page.wait_for_selector("[role=dialog] canvas, .modal canvas, [data-testid=price-chart] canvas", timeout=LOAD_TIMEOUT_MS)
+    page.wait_for_selector(
+        "[role=dialog] canvas, .modal canvas, [data-testid=price-chart] canvas", timeout=LOAD_TIMEOUT_MS
+    )
     wait_loaded(page)
+
+
+def show_sector_accuracy(page: Page) -> None:
+    """業種の騰落の「予測の的中率」のタブを開く(12 業種の騰落)。"""
+    page.get_by_role("tab", name="予測の的中率", exact=True).click()
+    wait_loaded(page)
+
+
+def set_sector_trend_data(on: bool) -> None:
+    """業種の騰落を撮るための架空の銘柄を足す・消す。"""
+    from common import db
+
+    with db.connect() as conn:
+        check_test_db(conn)
+        if on:
+            make_sample_db.add_sector_trend_data(conn)
+        else:
+            make_sample_db.remove_sector_trend_data(conn)
 
 
 def display_code(code: str) -> str:
@@ -212,6 +271,8 @@ def build_shots(ctx: CaptureContext) -> list[Shot]:
         Shot("09", "09_精度の比較", lambda: "/accuracy/compare"),
         Shot("10", "10_検討中銘柄", lambda: "/watch-stocks"),
         Shot("11", "11_ランキング", lambda: "/rankings"),
+        Shot("12", "12_業種の騰落_実際の騰落率", lambda: "/sector-trend"),
+        Shot("12", "12_業種の騰落_予測の的中率", lambda: "/sector-trend", show_sector_accuracy),
     ]
 
 
@@ -244,6 +305,10 @@ def take(browser: Browser, base_url: str, shot: Shot) -> list[Path]:
             device_scale_factor=scale,
             locale="ja-JP",
             timezone_id="Asia/Tokyo",
+            # 「動きを減らす」の設定にする(Recharts はアニメーションをしなくなる)。ページ全体を撮るときの描き直しで、
+            # グラフがもう一度アニメーションを始め、線がない(描きかけの)画像になることがあるため(撮る前に待つだけでは
+            # 防げない)
+            reduced_motion="reduce",
         )
         page = context.new_page()
         page.clock.set_fixed_time(BROWSER_NOW)
@@ -251,6 +316,7 @@ def take(browser: Browser, base_url: str, shot: Shot) -> list[Path]:
         wait_loaded(page)
         if shot.action is not None:
             shot.action(page)
+        wait_charts_drawn(page)
         out = OUTPUT_DIR / f"画面イメージ_{shot.name}_{label}.png"
         if shot.clip_selector is None:
             page.screenshot(path=str(out), full_page=True)
@@ -279,6 +345,7 @@ def start_api() -> tuple[object, threading.Thread]:
     import api.routers.candidates
     import api.routers.holdings
     import api.routers.runs
+    import api.routers.sector_trend
 
     # API の「今日」を基準の日にする(実行履歴の期間の初期値などが、撮る日によって変わらないように)
     # 実行中とみなす時間(バッチの const の値)を、このプロセスの中だけで大きくする(set_running を参照)
@@ -287,7 +354,8 @@ def start_api() -> tuple[object, threading.Thread]:
     from api.main import create_app
 
     setattr(const, "RUNNING_STALE_HOURS", CAPTURE_RUNNING_STALE_HOURS)  # noqa: B010 - Final の値を差し替えるため
-    for module in (api.common, api.routers.candidates, api.routers.holdings, api.routers.runs):
+    modules = (api.common, api.routers.candidates, api.routers.holdings, api.routers.runs, api.routers.sector_trend)
+    for module in modules:
         setattr(module, "today", lambda: BASE_DAY)  # noqa: B010 - 関数を差し替えるため
     app = create_app()
     # API の開始・終了のログは、コンソールには出さない(一時フォルダのファイルにだけ出す)
@@ -307,7 +375,7 @@ def start_api() -> tuple[object, threading.Thread]:
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="画面イメージ(PNG)を本物の画面で撮る")
-    parser.add_argument("numbers", nargs="*", help="撮る画面の番号(01〜11)。省略すると全て")
+    parser.add_argument("numbers", nargs="*", help="撮る画面の番号(01〜12)。省略すると全て")
     parser.add_argument("--skip-db", action="store_true", help="架空の値を入れ直さない")
     args = parser.parse_args(argv)
     use_test_db()
@@ -320,16 +388,21 @@ def main(argv: list[str] | None = None) -> None:
     base_url = f"http://{CAPTURE_HOST}:{CAPTURE_PORT}"
     try:
         with sync_playwright() as p:
-            browser = p.chromium.launch()
+            # 月の入力欄(12 業種の騰落)が英語の表示にならないように、ブラウザーの言語を日本語にする
+            browser = p.chromium.launch(args=["--lang=ja-JP"], env={**os.environ, "LANGUAGE": "ja"})
             for shot in shots:
                 if shot.no == "02":
                     set_running(True)
+                if shot.no == "12":
+                    set_sector_trend_data(True)
                 try:
                     for f in take(browser, base_url, shot):
                         print(f"撮りました: {f.name}")
                 finally:
                     if shot.no == "02":
                         set_running(False)
+                    if shot.no == "12":
+                        set_sector_trend_data(False)
             browser.close()
     finally:
         server.should_exit = True  # type: ignore[attr-defined]

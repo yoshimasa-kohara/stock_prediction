@@ -7,6 +7,7 @@ import type { HoldingGroup, HoldingsResponse, SoldRow } from "../api/types";
 import { useApi } from "../api/useApi";
 import ErrorMessage from "../components/ErrorMessage";
 import { EditDialog, type LotTarget, RegisterDialog, SellDialog } from "../components/HoldingDialogs";
+import HoldingsChart from "../components/HoldingsChart";
 import MemoText from "../components/MemoText";
 import NotesText from "../components/NotesText";
 import StockName from "../components/StockName";
@@ -284,6 +285,8 @@ export default function HoldingsPage() {
   const [tab, setTab] = useState<"open" | "sold">("open");
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  // 保存した回数。グラフの key にして、保存のたびにグラフも読み直す
+  const [savedCount, setSavedCount] = useState(0);
   const { main_horizon: main, predict_horizons: horizons } = settings.batch;
   // 売却年を選び直して読み直している間も、前の内容を出したままにする(タブやコンボボックスが消えないように)
   const [data, setData] = useState<HoldingsResponse | null>(null);
@@ -296,6 +299,7 @@ export default function HoldingsPage() {
     // 読み直しても、今出している年を保つ(新しい年の売却を登録しても、表示の年が勝手に変わらないように)
     if (data) setYear(selectedYear);
     res.reload();
+    setSavedCount((n) => n + 1);
   };
   // 「表示 ○件」: 保有中は購入ごとの行の数(合計の行を開いているかどうかで変えない)
   const lotCount = data ? data.groups.reduce((n, g) => n + g.lots.length, 0) : 0;
@@ -364,6 +368,7 @@ export default function HoldingsPage() {
             <p className="info">保有銘柄はありません。「＋ 銘柄を登録」から登録してください</p>
           ) : (
             <>
+              <HoldingsChart key={savedCount} kind="open" />
               <p className="rowcount">表示 {formatInteger(lotCount)}件</p>
               <HoldingTable groups={data.groups} horizons={horizons} main={main} onDialog={setDialog} />
             </>
@@ -391,6 +396,7 @@ export default function HoldingsPage() {
               </div>
             </div>
           </div>
+          <HoldingsChart key={savedCount} kind="sold" year={selectedYear === SOLD_YEAR_ALL ? undefined : selectedYear} />
           <p className="rowcount">表示 {formatInteger(data.sold_shown_count)}件</p>
           <SoldTable data={data} onChart={(sold) => setDialog({ kind: "chart", sold })} />
           <p className="info">損益は売値で計算する(損益(円)=(売値 − 買値)× 売り株数)。現在値は、売った後の値動きを見るために出す</p>

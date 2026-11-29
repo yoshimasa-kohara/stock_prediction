@@ -2,8 +2,8 @@
 
 備考の並びはメールと同じ:
   買い候補・銘柄検索・銘柄詳細・検討中銘柄:
-    ストップ高・ストップ安 → 流動性注意 → クロス → トレンドラインの抜け → 割安さ・稼ぐ力
-  保有銘柄: 損切りライン → クロス → トレンドラインの抜け → 割安さ・稼ぐ力
+    ストップ高・ストップ安 → 流動性注意 → クロス → トレンドラインの抜け → 割安さ・稼ぐ力 → 業種が弱い
+  保有銘柄: 損切りライン → クロス → トレンドラインの抜け → 割安さ・稼ぐ力 → 業種が弱い
 """
 
 from dataclasses import dataclass
@@ -33,6 +33,7 @@ from core.notify_core import (
     roe_note,
     valuation_notes_on,
 )
+from core.sector_strength import weak_sector_notes_on
 from core.trendline import NOTE_SUPPORT_PREFIX
 
 # ストップ高の備考(メールと同じ文言。ストップ安は core の NOTE_LOWER_LIMIT を使う)
@@ -43,8 +44,8 @@ NOTE_RESIST_PREFIX: str = "上値抵抗線"
 
 def to_note(text: str) -> Note:
     """備考の文言に、画面の色と太字を付ける(メールと同じ。色 = 良い・悪い、太字 = 目立たせたい)。
-    流動性注意は緑、「MM/DD の終値」は橙、悪い材料(デッドクロス・赤字予想・下抜け・損切りライン・ストップ安)は青、
-    それ以外は赤。太字は損切りラインだけ(is_bold_note)。"""
+    流動性注意は緑、「MM/DD の終値」は橙、
+    悪い材料(デッドクロス・赤字予想・下抜け・損切りライン・ストップ安・業種が弱い)は青、それ以外は赤。太字は損切りラインだけ(is_bold_note)。"""
     if text == NOTE_LOW_LIQUIDITY:
         return Note(text=text, color="green")
     if is_stale_close_note(text):
@@ -117,7 +118,7 @@ def market_notes(conn: psycopg.Connection[DictRow], target: date, codes: list[st
 
 
 def signal_notes(conn: psycopg.Connection[DictRow], target: date, codes: list[str]) -> dict[str, list[str]]:
-    """クロス、トレンドラインの抜け、割安さ・稼ぐ力の備考(この順。メールと同じ)。"""
+    """クロス、トレンドラインの抜け、割安さ・稼ぐ力、業種が弱い(除外の業種の銘柄)の備考(この順。メールと同じ)。"""
     result: dict[str, list[str]] = {code: [] for code in codes}
     if not codes:
         return result
@@ -132,6 +133,8 @@ def signal_notes(conn: psycopg.Connection[DictRow], target: date, codes: list[st
     for code, notes in trendline_notes_on(conn, target, codes).items():
         result.setdefault(code, []).extend(notes)
     for code, notes in valuation_notes_on(conn, target, codes).items():
+        result.setdefault(code, []).extend(notes)
+    for code, notes in weak_sector_notes_on(conn, target, codes).items():
         result.setdefault(code, []).extend(notes)
     return result
 

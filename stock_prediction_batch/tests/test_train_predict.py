@@ -1,6 +1,7 @@
 """core/train_core.py、core/predict_core.py と、train.py、predict.py のテスト。"""
 
 import json
+import math
 from datetime import date
 from pathlib import Path
 
@@ -16,8 +17,9 @@ import train as train_cli
 from common.env import resolve_path
 from common.errors import BatchError
 from common.logger import get_logger, log_file_path
-from core import calibration, features, predict_core, train_core
+from core import calibration, features, predict_core, sector_strength, train_core
 from tests.sample_data import SAMPLE_CODES, insert_sample_data
+from tools import evaluate_model
 
 BASE = date(2025, 10, 4)  # 学習の基準日(土曜)
 PRED = date(2025, 10, 6)  # 予測日(月曜)
@@ -31,6 +33,12 @@ def sample(conn: psycopg.Connection[DictRow]) -> psycopg.Connection[DictRow]:
 
 
 @pytest.fixture
+def method_r(monkeypatch: pytest.MonkeyPatch) -> None:
+    """並べ方を方式R(市場比の確率が高い順。2026-11-27 より前の本番)にする。"""
+    monkeypatch.setattr(const, "RANKING_METHOD", "R")
+
+
+@pytest.fixture
 def trained(sample: psycopg.Connection[DictRow]) -> psycopg.Connection[DictRow]:
     train_core.run_train(BASE)
     return sample
@@ -41,11 +49,17 @@ def trained(sample: psycopg.Connection[DictRow]) -> psycopg.Connection[DictRow]:
 # =====================================================================
 
 
-def test_学習すると12個のモデルを保存して登録する(trained: psycopg.Connection[DictRow]) -> None:
+def test_学習すると13個のモデルを保存して登録する(trained: psycopg.Connection[DictRow]) -> None:
     rows = trained.execute("SELECT * FROM model ORDER BY horizon, model_type").fetchall()
+    # 予測日数ごとに3種類と、主となる日数(20日後)だけの業種比用(2026-11-27)
     assert [(r["horizon"], r["model_type"]) for r in rows] == [
-        (h, t) for h in (5, 10, 20, 60) for t in ("PRICE", "REL_PROB", "UP_PROB")
+        (h, t)
+        for h in (5, 10, 20, 60)
+        for t in ("PRICE", "REL_PROB", *(["SECTOR_REL_PROB"] if h == 20 else []), "UP_PROB")
     ]
+    sector = [r for r in rows if r["model_type"] == "SECTOR_REL_PROB"]
+    assert [r["file_path"] for r in sector] == ["20251004/業種比_20日後.txt"]
+    assert 0 <= float(sector[0]["valid_score"]) <= 1
     assert rows[1]["file_path"] == "20251004/市場比_5日後.txt"
     r = rows[2]
     assert (r["model_version"], r["base_date"]) == ("20251004", BASE)
@@ -56,15 +70,17 @@ def test_学習すると12個のモデルを保存して登録する(trained: ps
     for row in rows:
         assert (resolve_path(const.MODEL_DIR) / row["file_path"]).is_file()
     history = trained.execute("SELECT status, record_count FROM run_history").fetchone()
-    assert history is not None and (history["status"], history["record_count"]) == ("SUCCESS", 12)
-    # 上昇確率用のモデルだけ、補正の対応表を同じフォルダに保存する
+    assert history is not None and (history["status"], history["record_count"]) == ("SUCCESS", 13)
+    # 上昇確率用のモデルだけ、補正の対応表を同じフォルダに保存する。業種比用は作らない
     folder = resolve_path(const.MODEL_DIR) / "20251004"
+    assert sorted(p.name for p in folder.glob("業種比_*")) == ["業種比_20日後.txt"]
     assert sorted(p.name for p in folder.glob("*_補正.json")) == sorted(
         f"上昇確率_{h}日後_補正.json" for h in const.PREDICT_HORIZONS
     )
     text = log_file_path().read_text(encoding="utf-8")
     assert "補正の対応表を作りました" in text
     assert "20営業日後 上昇確率用 補正に使った行: " in text and "基準率 " in text and "補正後の最大 " in text
+    assert "20営業日後 業種比用 確認用の的中率 " in text and "5営業日後 業種比用" not in text
     # 補正用データは、確認用の期間の行を予測日数ごとに、モデルのフォルダの外に貯める
     data_dir = resolve_path(const.MODEL_DIR) / const.CALIBRATION_DATA_DIR
     assert sorted(p.name for p in data_dir.iterdir()) == sorted(
@@ -192,7 +208,7 @@ def test_同じ基準日で学習し直すと作り直す(trained: psycopg.Conne
     train_core.run_train(BASE)
     assert not extra.exists()
     count = trained.execute("SELECT count(*) AS n FROM model").fetchone()
-    assert count is not None and count["n"] == 12
+    assert count is not None and count["n"] == 13
 
 
 def test_正解の作り方() -> None:
@@ -215,6 +231,27 @@ def test_正解の作り方() -> None:
     # 市場比: 日ごとの騰落率の中央値より高ければ 1。01-07 は A(−9.1%)と B(−20%)の中央値より A が高い。
     # 1銘柄だけの日は中央値と同じなので 0
     assert list(out["_target_rel"]) == [0, 1, 0, 0]
+
+
+def test_業種比の正解の作り方() -> None:
+    rows = pd.DataFrame(
+        {
+            "trade_date": pd.to_datetime(["2025-01-06"] * 6 + ["2025-01-07"] * 2),
+            "sector33": [1.0, 1.0, 1.0, 2.0, 2.0, np.nan, 1.0, 2.0],
+            "_target_rate": [0.10, 0.02, -0.05, -0.10, -0.20, 0.30, 0.01, 0.01],
+            "_target_rel": [1, 0, 0, 0, 0, 1, 0, 1],
+        }
+    )
+    out = train_core.add_sector_target(rows)
+    # 01-06: 業種1 の中央値 0.02 → 0.10 だけ 1。業種2 の中央値 −0.15 → −0.10 が 1。
+    # 業種がない行は市場比の正解のまま(評価ツールの COL_TARGET_SECTOR と同じ)。01-07 は各業種1銘柄なので 0
+    assert list(out["_target_sector"]) == [1, 0, 0, 1, 0, 1, 0, 0]
+    assert out["_target_sector"].dtype == int
+    # 評価ツールの作り方と同じ結果
+    expected = evaluate_model.add_comparison_targets(rows)[evaluate_model.COL_TARGET_SECTOR]
+    assert list(out["_target_sector"]) == list(expected)
+    # 元の行は変えない
+    assert "_target_sector" not in rows.columns
 
 
 def test_学習用と確認用の間に隙間をあける() -> None:
@@ -244,6 +281,13 @@ def test_確認用の成績() -> None:
     assert train_core.valid_score("PRICE", np.array([0.1, -0.1, 0.0, 0.1]), valid) == pytest.approx(0.025)
     rel = pd.DataFrame({"_target_rel": [1, 1, 0, 0]})
     assert train_core.valid_score("REL_PROB", np.array([0.5, 0.4, 0.4, 0.9]), rel) == 0.5
+    sector = pd.DataFrame({"_target_sector": [1, 0, 0, 1]})
+    assert train_core.valid_score("SECTOR_REL_PROB", np.array([0.5, 0.4, 0.6, 0.4]), sector) == 0.5
+    # 業種比用は、市場比用と同じく二択・AUC で学習を止める
+    assert (train_core._params("SECTOR_REL_PROB")["objective"], train_core._params("SECTOR_REL_PROB")["metric"]) == (
+        "binary",
+        "auc",
+    )
     # 上昇確率用と市場比用は AUC、予測株価用は l2 で学習を止める
     assert [train_core._params(t)["metric"] for t in const.MODEL_TYPES] == ["auc", "l2", "auc"]
 
@@ -316,13 +360,39 @@ def test_予測を登録し買い候補の順位を付ける(trained: psycopg.Co
     assert {r["target_date"] for r in twenty} == {date(2025, 11, 5)}  # 11-03 は文化の日
     assert all(r["verify_status"] == "PENDING" and r["actual_price"] is None for r in rows)
     assert all(0 <= r["rel_prob"] <= 1 for r in rows)
-    # 方式R: 主となる日数(20日後)の上昇確率が50%以上で見込みがプラスの銘柄を、市場比の確率が高い順に並べる
+    # 業種比の確率は20日後の行だけ。ほかの日数は NULL
+    assert all(r["sector_rel_prob"] is not None and 0 <= r["sector_rel_prob"] <= 1 for r in twenty)
+    assert all(r["sector_rel_prob"] is None for r in rows if r["horizon"] != 20)
+    # 方式B: 主となる日数(20日後)の上昇確率が50%以上で見込みがプラスの銘柄を、市場比と業種比の順位の割合を
+    # 0.7 : 0.3 で混ぜた点数が高い順に並べる。順位の割合は業種の除外の前の候補で計算する。
+    # DB の値から同じ順位を作り直せる
+    assert (result.ranking_method, result.ranking_warning) == ("B", None)
+    assert "買い候補の並べ方: 方式B" in log_file_path().read_text(encoding="utf-8")
     ranked = sorted((r for r in twenty if r["buy_rank"] is not None), key=lambda r: r["buy_rank"])
     assert len(ranked) == result.candidate_count <= 20
     assert all(r["up_prob"] >= 0.5 and r["pred_price"] > r["base_price"] for r in ranked)
-    rels = [(-float(r["rel_prob"]), r["code"]) for r in ranked]
-    assert rels == sorted(rels)
     pool = [r for r in twenty if r["up_prob"] >= 0.5 and r["pred_price"] > r["base_price"]]
+
+    def rebuild(threshold: float) -> pd.DataFrame:
+        cand = [r for r in twenty if float(r["up_prob"]) >= threshold and r["pred_price"] > r["base_price"]]
+        frame = pd.DataFrame(
+            {
+                "code": [r["code"] for r in cand],
+                "rel": [float(r["rel_prob"]) for r in cand],
+                "sec": [float(r["sector_rel_prob"]) for r in cand],
+                "sector": [r["sector33_code"] for r in cand],
+            }
+        )
+        frame["score"] = (0.7 * frame["rel"].rank(pct=True) + 0.3 * frame["sec"].rank(pct=True)).round(12)
+        frame = frame.sort_values(["score", "rel", "code"], ascending=[False, False, True])
+        return frame.loc[~frame["sector"].isin(result.excluded_sectors)]
+
+    frame = rebuild(0.5)
+    if len(frame) < 20:
+        # 足りない日は、全銘柄の上昇確率の上位25%に置き換えた候補の中で、順位の割合を計算し直す
+        ups = sorted((float(r["up_prob"]) for r in twenty), reverse=True)
+        frame = rebuild(min(0.5, ups[math.ceil(len(ups) * 0.25) - 1]))
+    assert [r["code"] for r in ranked] == list(frame["code"].head(20))
     assert result.candidate_count == min(len(pool), 20)
     # 順位は全ての予測日数の行に同じ値
     by_code = {r["code"]: r["buy_rank"] for r in twenty}
@@ -393,6 +463,7 @@ def test_予測する銘柄がない場合は失敗(trained: psycopg.Connection[
         predict_core.run_predict(date(2025, 10, 11))  # 土曜(株価がない)
 
 
+@pytest.mark.usefixtures("method_r")
 def test_順位付けの方式R(monkeypatch: pytest.MonkeyPatch) -> None:
     main = pd.DataFrame(
         {
@@ -403,7 +474,6 @@ def test_順位付けの方式R(monkeypatch: pytest.MonkeyPatch) -> None:
             "base_price": [100.0, 100.0, 100.0, 100.0, 100.0],
         }
     )
-    assert const.RANKING_METHOD == "R"
     # C は上昇確率が50%未満、D は見込みがプラスでない(予測株価が同じ)ので対象外。B と E は同じ市場比なので銘柄コード順
     assert predict_core.rank_candidates(main).to_dict() == {"B": 1, "E": 2, "A": 3}
     # 条件に合う銘柄がなければ0銘柄
@@ -449,6 +519,7 @@ def _sector_frame() -> pd.DataFrame:
     )
 
 
+@pytest.mark.usefixtures("method_r")
 def test_買い候補の業種分散は同じ業種を上限までにする(monkeypatch: pytest.MonkeyPatch) -> None:
     main = _sector_frame()
     assert const.SECTOR_CAP_PER_SECTOR == 3 and const.BUY_CANDIDATE_SECTOR_COUNT == 30
@@ -479,6 +550,7 @@ def _fallback_frame() -> pd.DataFrame:
     )
 
 
+@pytest.mark.usefixtures("method_r")
 def test_足りない日は上昇確率の上位25パーセントに置き換える(monkeypatch: pytest.MonkeyPatch) -> None:
     main = _fallback_frame()
     # 50%以上がないので上位2銘柄(A・B)に置き換え、市場比の確率の順(B が上)に並べる。足りない分はそのまま
@@ -489,6 +561,7 @@ def test_足りない日は上昇確率の上位25パーセントに置き換え
     assert predict_core.rank_candidates(main).to_dict() == {"C": 1, "B": 2, "A": 3}
 
 
+@pytest.mark.usefixtures("method_r")
 def test_置き換えても見込みプラスの条件は変えない() -> None:
     main = _fallback_frame()
     main.loc[main["code"] == "A", "pred_price"] = 100.0  # 予測株価が同じ = 見込みがプラスでない
@@ -496,12 +569,14 @@ def test_置き換えても見込みプラスの条件は変えない() -> None:
     assert predict_core.rank_candidates_sector(main).to_dict() == {"B": 1}
 
 
+@pytest.mark.usefixtures("method_r")
 def test_同じ上昇確率の銘柄は全て上位に入る() -> None:
     main = _fallback_frame()
     main.loc[main["code"].isin(["C", "D"]), "up_prob"] = 0.47  # 上位2番目と同じ値
     assert predict_core.rank_candidates(main).to_dict() == {"C": 1, "D": 2, "B": 3, "A": 4}
 
 
+@pytest.mark.usefixtures("method_r")
 def test_件数が足りている日は置き換えない(monkeypatch: pytest.MonkeyPatch) -> None:
     main = _fallback_frame()
     main.loc[main["code"].isin(["G", "H"]), "up_prob"] = 0.6
@@ -514,6 +589,7 @@ def test_件数が足りている日は置き換えない(monkeypatch: pytest.Mo
     assert predict_core.rank_candidates(main).to_dict() == {"G": 1, "H": 2}
 
 
+@pytest.mark.usefixtures("method_r")
 def test_業種分散は上限をかけて足りなければ置き換える(monkeypatch: pytest.MonkeyPatch) -> None:
     # 上位20の条件は足りているが、業種分散だけ上限のために足りない日
     main = _fallback_frame()
@@ -584,3 +660,159 @@ def test_predict_pyの終了コード(trained: psycopg.Connection[DictRow]) -> N
     assert predict_cli.main(["--date", "2025/10/06"]) == 1
     row = trained.execute("SELECT feature_names FROM model LIMIT 1").fetchone()
     assert row is not None and json.dumps(row["feature_names"])
+
+
+# =====================================================================
+# 業種の除外(評価の改善案 A1-10-4)
+# =====================================================================
+
+
+@pytest.mark.usefixtures("method_r")
+def test_除外の業種の銘柄は買い候補に入れず他の銘柄で繰り上げる(monkeypatch: pytest.MonkeyPatch) -> None:
+    main = _sector_frame()
+    # S1 を外すと、残りは C・F・G(業種なしの C・G は外さない)。I は上昇確率が50%未満で対象外のまま
+    assert predict_core.rank_candidates(main, {"S1"}).to_dict() == {"C": 1, "F": 2, "G": 3}
+    monkeypatch.setattr(const, "BUY_CANDIDATE_COUNT", 2)
+    assert predict_core.rank_candidates(main, {"S1"}).to_dict() == {"C": 1, "F": 2}
+    # 外す業種がなければ今まで通り
+    assert predict_core.rank_candidates(main, set()).to_dict() == predict_core.rank_candidates(main).to_dict()
+
+
+@pytest.mark.usefixtures("method_r")
+def test_業種分散は除外の業種を外してから上限をかける(monkeypatch: pytest.MonkeyPatch) -> None:
+    main = _sector_frame()
+    # S2 を外すと F が抜け、上限は S1 の A・B・D のまま。業種なしの C・G は残る
+    assert predict_core.rank_candidates_sector(main, {"S2"}).to_dict() == {"A": 1, "B": 2, "C": 3, "D": 4, "G": 5}
+    # S1 を外すと、上限は残りの銘柄にかかる
+    monkeypatch.setattr(const, "SECTOR_CAP_PER_SECTOR", 1)
+    frame = main.assign(sector33_code=["S1", "S1", "S2", "S1", "S1", "S2", "S3", "S1", "S1"])
+    assert predict_core.rank_candidates_sector(frame, {"S1"}).to_dict() == {"C": 1, "G": 2}
+
+
+@pytest.mark.usefixtures("method_r")
+def test_除外して足りない日は足切りを置き換えて選び直す() -> None:
+    main = _fallback_frame().assign(sector33_code=["S1", "S1", "S2", "S2", "S2", "S2", "S2", "S2"])
+    main.loc[main["code"] == "C", "up_prob"] = 0.6
+    # 50%以上は C だけ(S2)で足りないので、上位25%(A・B・C のうち上昇確率の上位2銘柄 = C・A)に置き換え、
+    # そこから S1 の A を外す
+    assert predict_core.rank_candidates(main, {"S1"}).to_dict() == {"C": 1}
+    assert predict_core.rank_candidates(main).to_dict() == {"C": 1, "A": 2}
+
+
+def _strengths(conn: psycopg.Connection[DictRow], d: date) -> list[DictRow]:
+    return conn.execute(
+        "SELECT sector33_code, strength, is_excluded FROM sector_strength WHERE pred_date = %s ORDER BY sector33_code",
+        (d,),
+    ).fetchall()
+
+
+def test_予測で業種の強さを登録し除外の業種の銘柄に順位を付けない(
+    trained: psycopg.Connection[DictRow], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = predict_core.run_predict(PRED)
+    before = _predictions(trained, PRED)
+    rows = _strengths(trained, PRED)
+    # 対象の市場の銘柄がある全ての33業種の行がある。値は対象の市場の全銘柄の特徴量から計算した値
+    sectors = sorted({s for _, s, _ in SAMPLE_CODES})
+    assert [r["sector33_code"] for r in rows] == sectors
+    feats = features.build_features(trained, PRED, PRED, ALL_CODES)
+    sector_of = {c: s for c, s, _ in SAMPLE_CODES}
+    expected = sector_strength.compute_sector_strength(feats.assign(sector33_code=feats["code"].map(sector_of)))
+    assert [float(r["strength"]) for r in rows] == pytest.approx(list(expected["strength"]), abs=1e-6)
+    assert first.excluded_sectors == [r["sector33_code"] for r in sorted(rows, key=lambda r: r["strength"])
+                                      if r["is_excluded"]]  # fmt: skip
+
+    # ボーダーを上げて、弱い方の2業種を除外にして作り直す
+    values = sorted(float(r["strength"]) for r in rows)
+    monkeypatch.setattr(const, "SECTOR_EXCLUDE_THRESHOLD", (values[1] + values[2]) / 2)
+    result = predict_core.run_predict(PRED)
+    rows = _strengths(trained, PRED)
+    excluded = {r["sector33_code"] for r in rows if r["is_excluded"]}
+    assert len(rows) == len(sectors) and len(excluded) == 2
+    assert result.excluded_sectors == [
+        r["sector33_code"] for r in sorted(rows, key=lambda r: float(r["strength"])) if r["is_excluded"]
+    ]
+    after = _predictions(trained, PRED)
+    # 予測の行(上昇確率・予測株価など)は全銘柄に今まで通り作る。変わるのは買い候補の順位だけ
+    keys = ["code", "horizon", "up_prob", "rel_prob", "pred_price", "base_price", "sector33_code"]
+    assert [[r[k] for k in keys] for r in after] == [[r[k] for k in keys] for r in before]
+    ranked = [r for r in after if r["buy_rank"] is not None or r["buy_rank_sector"] is not None]
+    assert ranked and not any(r["sector33_code"] in excluded for r in ranked)
+    twenty = [r for r in after if r["horizon"] == 20]
+    pool = [r for r in twenty if r["up_prob"] >= 0.5 and r["pred_price"] > r["base_price"]]
+    assert result.candidate_count == min(len([r for r in pool if r["sector33_code"] not in excluded]), 20)
+
+
+def test_再実行すると業種の強さも作り直す(trained: psycopg.Connection[DictRow]) -> None:
+    predict_core.run_predict(PRED)
+    trained.execute("UPDATE sector_strength SET is_excluded = true WHERE pred_date = %s", (PRED,))
+    trained.execute(
+        "INSERT INTO sector_strength (pred_date, sector33_code, is_excluded) VALUES (%s, '9999', true)", (PRED,)
+    )
+    other = date(2025, 10, 3)
+    trained.execute(
+        "INSERT INTO sector_strength (pred_date, sector33_code, is_excluded) VALUES (%s, '3000', true)", (other,)
+    )
+    predict_core.run_predict(PRED)
+    rows = _strengths(trained, PRED)
+    assert "9999" not in {r["sector33_code"] for r in rows}
+    assert [r["is_excluded"] for r in rows] == [float(r["strength"]) < const.SECTOR_EXCLUDE_THRESHOLD for r in rows]
+    # 他の日の行は消さない
+    assert len(_strengths(trained, other)) == 1
+
+
+# =====================================================================
+# 買い候補の並べ方の方式B(業種比用のモデル。評価の改善案 B7。2026-11-27)
+# =====================================================================
+
+
+def _ranks_r(rows: list[DictRow], column: str = "buy_rank") -> list[str]:
+    return [r["code"] for r in sorted((r for r in rows if r[column] is not None), key=lambda r: r[column])]
+
+
+@pytest.mark.parametrize("missing", ["row", "file"])
+def test_業種比用のモデルがなければ方式Rで予測を続けて警告する(
+    trained: psycopg.Connection[DictRow], missing: str
+) -> None:
+    if missing == "row":
+        trained.execute("DELETE FROM model WHERE model_type = 'SECTOR_REL_PROB'")
+    else:
+        (resolve_path(const.MODEL_DIR) / "20251004" / "業種比_20日後.txt").unlink()
+    result = predict_core.run_predict(PRED)
+    assert (result.ranking_method, result.ranking_warning) == ("R", predict_core.SECTOR_MODEL_MISSING_WARNING)
+    text = log_file_path().read_text(encoding="utf-8")
+    assert "WARNING 予測 2025-10-06 - 業種比用のモデルがないため、買い候補を方式R" in text
+    rows = _predictions(trained, PRED)
+    assert all(r["sector_rel_prob"] is None for r in rows)
+    # 方式R の順(市場比の確率が高い順、同じなら銘柄コードの小さい順)
+    twenty = [r for r in rows if r["horizon"] == 20]
+    ranked = [r for r in twenty if r["buy_rank"] is not None]
+    rels = [(-float(r["rel_prob"]), r["code"]) for r in sorted(ranked, key=lambda r: r["buy_rank"])]
+    assert rels == sorted(rels) and len(ranked) == result.candidate_count > 0
+
+
+def test_方式Rの設定なら業種比用のモデルがあっても市場比の順で警告しない(
+    trained: psycopg.Connection[DictRow], method_r: None
+) -> None:
+    result = predict_core.run_predict(PRED)
+    assert (result.ranking_method, result.ranking_warning) == ("R", None)
+    rows = _predictions(trained, PRED)
+    twenty = [r for r in rows if r["horizon"] == 20]
+    # 業種比の確率は計算して登録する(方式B に戻したときに比べられるように)
+    assert all(r["sector_rel_prob"] is not None for r in twenty)
+    ranked = sorted((r for r in twenty if r["buy_rank"] is not None), key=lambda r: r["buy_rank"])
+    rels = [(-float(r["rel_prob"]), r["code"]) for r in ranked]
+    assert rels == sorted(rels)
+    assert "業種比用のモデルがない" not in log_file_path().read_text(encoding="utf-8")
+
+
+def test_方式Bと方式Rで買い候補の並びが変わる(
+    trained: psycopg.Connection[DictRow], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    predict_core.run_predict(PRED)
+    blended = _ranks_r(_predictions(trained, PRED))
+    monkeypatch.setattr(const, "RANKING_METHOD", "R")
+    predict_core.run_predict(PRED)
+    plain = _ranks_r(_predictions(trained, PRED))
+    # 同じ候補(上位20に入るかは変わりうる)から並べるので、並びは違う
+    assert blended != plain and len(blended) == len(plain)

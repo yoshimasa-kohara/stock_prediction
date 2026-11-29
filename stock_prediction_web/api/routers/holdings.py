@@ -1,6 +1,8 @@
 """保有銘柄の API。画面が DB に書き込むのは、この holding(保有銘柄)と
 watch_stock(検討中銘柄。api/routers/watch_stocks.py)だけ。
 
+GET  /api/holdings/history: 保有中の銘柄の、営業日ごとの評価額と損益(画面のグラフ)
+GET  /api/holdings/sold-history: 売却日ごとの、売値の合計と損益の合計の累計(画面のグラフ。year で売却年を絞り込む)
 GET  /api/holdings: 保有中の銘柄(銘柄ごとの合計の行と購入ごとの行)と判定・損益・備考、売却済みの行
                     (売却済みは sold_year で売却年を絞り込む。省略すると売却日の最新の年)
 POST /api/holdings: 登録(買い増しも、購入ごとに別の行として登録する)
@@ -335,6 +337,124 @@ def get_holdings(
         sold_sell_amount=float(sold_sell),
         sold_pnl_rate=float((sold_sell - sold_buy) / sold_buy) if sold_buy > 0 else None,
     )
+
+
+# =====================================================================
+# グラフ(保有中・売却済み)
+# =====================================================================
+
+
+class HistoryPoint(BaseModel):
+    """保有中のグラフの1日分。"""
+
+    date: date
+    value: float
+    pnl: float
+
+
+class HistoryResponse(BaseModel):
+    """/api/holdings/history の返り値(古い順。保有中の行がなければ points は空)。"""
+
+    points: list[HistoryPoint]
+
+
+class SoldHistoryPoint(BaseModel):
+    """売却済みのグラフの1日分(その日までの累計)。"""
+
+    date: date
+    sell_amount: float
+    pnl: float
+
+
+class SoldHistoryResponse(BaseModel):
+    """/api/holdings/sold-history の返り値(古い順。売却がなければ points は空)。"""
+
+    points: list[SoldHistoryPoint]
+
+
+@router.get("/api/holdings/history", response_model=HistoryResponse)
+@log_api
+def get_holdings_history(conn: Conn) -> HistoryResponse:
+    """今保有している行の、営業日ごとの評価額と損益。
+
+    終値は一覧の「現在値」と同じく、最新の予測日以前のものを使う(予測がなければ全ての日)。
+    横軸は一番古い購入日から最新の終値の日まで。それより後に買った行があるときは、一番新しい購入日まで延ばす
+    (最後の点を、一覧の合計(評価額・損益)と合わせるため)。
+    """
+    judge_date: date | None
+    try:
+        judge_date = resolve_pred_date(conn, None)
+    except ApiError:
+        judge_date = None
+    rows = conn.execute("SELECT code, buy_price, quantity, buy_date FROM holding WHERE sell_date IS NULL").fetchall()
+    codes = list({str(r["code"]) for r in rows})
+    latest = _latest_closes(conn, codes, judge_date)
+    if not latest:
+        return HistoryResponse(points=[])
+    start: date = min(r["buy_date"] for r in rows)
+    last_close_date = max(d for _, d in latest.values())
+    end: date = max(last_close_date, max(r["buy_date"] for r in rows))
+    days = [
+        r["cal_date"]
+        for r in conn.execute(
+            "SELECT cal_date FROM trading_calendar"
+            " WHERE is_business_day AND cal_date BETWEEN %s AND %s ORDER BY cal_date",
+            (start, end),
+        ).fetchall()
+    ]
+    # 始まりの日の直前の終値(補うときの最初の値)と、その後の終値
+    seed_until = start if judge_date is None else min(start, judge_date)
+    close_by_code = {code: close for code, (close, _) in _latest_closes(conn, codes, seed_until).items()}
+    later = conn.execute(
+        """
+        SELECT code, close, trade_date FROM daily_price
+        WHERE code = ANY(%s) AND close IS NOT NULL AND trade_date > %s AND trade_date <= %s
+        ORDER BY trade_date
+        """,
+        (codes, seed_until, last_close_date),
+    ).fetchall()
+    points: list[HistoryPoint] = []
+    i = 0
+    for day in days:
+        # この日までの終値で、銘柄ごとの値を更新する(終値がない日は直前の終値のまま)
+        while i < len(later) and later[i]["trade_date"] <= day:
+            close_by_code[str(later[i]["code"])] = Decimal(later[i]["close"])
+            i += 1
+        # この日までに買った行のうち、終値がある銘柄の行
+        held = [r for r in rows if r["buy_date"] <= day and str(r["code"]) in close_by_code]
+        if not held:
+            continue
+        value = sum((close_by_code[str(r["code"])] * int(r["quantity"]) for r in held), Decimal(0))
+        cost = sum((Decimal(r["buy_price"]) * int(r["quantity"]) for r in held), Decimal(0))
+        points.append(HistoryPoint(date=day, value=float(value), pnl=float(value - cost)))
+    return HistoryResponse(points=points)
+
+
+@router.get("/api/holdings/sold-history", response_model=SoldHistoryResponse)
+@log_api
+def get_sold_history(conn: Conn, year: str | None = None) -> SoldHistoryResponse:
+    """売却日ごとの、売値の合計と損益の合計の累計。year を指定すると、その年に売った行だけを0から積み上げる。"""
+    _, target_year = _parse_sold_year(year)
+    rows = conn.execute(
+        "SELECT buy_price, sell_price, quantity, sell_date FROM holding"
+        " WHERE sell_date IS NOT NULL ORDER BY sell_date, holding_id"
+    ).fetchall()
+    sell_total = Decimal(0)
+    pnl_total = Decimal(0)
+    # 同じ売却日の行は、1つの点にまとめる(後の行の累計で上書きする)
+    by_date: dict[date, SoldHistoryPoint] = {}
+    for r in rows:
+        day: date = r["sell_date"]
+        if target_year is not None and day.year != target_year:
+            continue
+        buy = Decimal(r["buy_price"])
+        # 売値がない行は買値で数える(売却済みの表と同じ)
+        sell = Decimal(r["sell_price"]) if r["sell_price"] is not None else buy
+        qty = int(r["quantity"])
+        sell_total += sell * qty
+        pnl_total += (sell - buy) * qty
+        by_date[day] = SoldHistoryPoint(date=day, sell_amount=float(sell_total), pnl=float(pnl_total))
+    return SoldHistoryResponse(points=list(by_date.values()))
 
 
 # =====================================================================

@@ -402,6 +402,10 @@ describe("買い候補", () => {
     const picker = screen.getByRole("textbox", { name: "予測日(開始)" });
     const tabs = screen.getByRole("tablist", { name: "買い候補の種類" });
     const info = screen.getByText(/予測日ごとの買い候補\(上位20銘柄/);
+    // 並べ方は方式B(市場比と業種比の順位を混ぜる。2026-11-27)
+    expect(info).toHaveTextContent(
+      "7:3で混ぜた点数が高い順(業種比の確率がない日は、市場比の確率が高い順)",
+    );
     expect(
       picker.compareDocumentPosition(block) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
@@ -586,5 +590,41 @@ describe("買い候補: 表の上の説明文への自動スクロール", () =>
     expect(
       screen.getByRole("dialog", { name: "検討中銘柄に追加" }),
     ).toBeInTheDocument();
+  });
+});
+
+describe("買い候補: 業種の除外", () => {
+  beforeEach(() => resetChart());
+
+  const LINE = "本日除外の業種: 電気機器 -11.6%";
+
+  it("日ごとの表の見出しのすぐ下に、その予測日の2行を出す。通常と業種分散のタブで共通。行がない日は出さない", async () => {
+    const user = userEvent.setup();
+    renderApp(
+      "/candidates",
+      rangeHandler(THREE, (d) => ({
+        excluded_sectors:
+          d.pred_date === "2026-07-21"
+            ? [{ code: "3650", name: "電気機器", strength: -0.116 }]
+            : d.pred_date === "2026-07-22"
+              ? []
+              : null,
+      })),
+    );
+    const line = await screen.findByText(LINE);
+    expect(line).toHaveClass("bl");
+    expect(screen.getAllByText(LINE)).toHaveLength(1);
+    expect(screen.getAllByText("本日除外の業種: なし")).toHaveLength(1);
+    expect(screen.getAllByText(/^※業種の強さ = /)).toHaveLength(2);
+    const heading = screen.getByRole("heading", { level: 2, name: /2026-07-21\(火\)/ });
+    const section = heading.closest("section") as HTMLElement;
+    expect(within(section).getByText(LINE)).toBe(line);
+    expect(heading.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const old = screen.getByRole("heading", { level: 2, name: /2026-07-17\(金\)/ }).closest("section") as HTMLElement;
+    expect(within(old).queryByText(/本日除外の業種/)).not.toBeInTheDocument();
+    // 業種分散のタブでも同じ
+    await user.click(screen.getByRole("tab", { name: /業種分散/ }));
+    await screen.findAllByText(/の買い候補\(業種分散\)/);
+    expect(await screen.findByText(LINE)).toHaveClass("bl");
   });
 });

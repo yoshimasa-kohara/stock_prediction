@@ -193,3 +193,43 @@ describe("トップ", () => {
     expect(await within(holdingsPanel).findByText("現在値")).toBeInTheDocument();
   });
 });
+
+describe("トップ: 業種の除外", () => {
+  beforeEach(() => resetChart());
+
+  const LINE = "本日除外の業種: 非鉄金属 -11.6%、銀行業 -7.4%";
+  const NOTE =
+    "※業種の強さ = 業種の銘柄の直近10営業日の騰落率(市場比)の中央値。-4.0% 未満の業種の銘柄は、買い候補・業種分散に出しません";
+
+  it("買い候補の見出しのすぐ下に、メールと同じ2行を出す。1行目は青の文字(太字にしない)", async () => {
+    renderTop({
+      ...CANDIDATES,
+      excluded_sectors: [
+        { code: "3500", name: "非鉄金属", strength: -0.116 },
+        { code: "7050", name: "銀行業", strength: -0.074 },
+      ],
+    });
+    const line = await screen.findByText(LINE);
+    expect(line).toHaveClass("bl");
+    expect(line).not.toHaveClass("bd");
+    expect(screen.getByText(NOTE)).toHaveClass("sub");
+    const heading = screen.getByRole("heading", { name: /^買い候補\(上位5銘柄/ });
+    const panel = heading.closest(".panel") as HTMLElement;
+    expect(within(panel).getByText(LINE)).toBe(line);
+    expect(heading.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(line.compareDocumentPosition(within(panel).getByRole("table")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("除外がない日は「なし」と出す", async () => {
+    renderTop({ ...CANDIDATES, excluded_sectors: [] });
+    expect(await screen.findByText("本日除外の業種: なし")).toBeInTheDocument();
+    expect(screen.getByText(NOTE)).toBeInTheDocument();
+  });
+
+  it("業種の強さの行がない日(null)は2行とも出さない", async () => {
+    renderTop({ ...CANDIDATES, excluded_sectors: null });
+    await screen.findByText("3 件 / 2 件");
+    expect(screen.queryByText(/本日除外の業種/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/※業種の強さ/)).not.toBeInTheDocument();
+  });
+});

@@ -14,6 +14,7 @@ import DateInput from "../components/DateInput";
 import ErrorMessage from "../components/ErrorMessage";
 import LatestMarketBlock from "../components/LatestMarketBlock";
 import PredictionTable from "../components/PredictionTable";
+import SectorExcludeLine from "../components/SectorExcludeLine";
 import Tabs from "../components/Tabs";
 import { useSettings } from "../context/contexts";
 import { defaultFrom } from "../lib/candidateRange";
@@ -23,6 +24,7 @@ import {
   kindLabel,
   kindParam,
   parseKind,
+  rankingDescription,
 } from "../lib/candidateKind";
 import { formatDateWithWeekday, formatInteger } from "../lib/format";
 import { usePageTitle } from "../lib/usePageTitle";
@@ -49,6 +51,8 @@ function DaySection({
           {formatInteger(day.code_count)} 件) <a href="#top">▲目次へ</a>
         </span>
       </h2>
+      {/* 業種の除外の2行(メールと同じ。通常と業種分散のタブで共通。行がない日は出さない) */}
+      <SectorExcludeLine sectors={day.excluded_sectors} />
       {day.fallback_note && <div className="warn">{day.fallback_note}</div>}
       <PredictionTable
         rows={day.candidates}
@@ -90,7 +94,6 @@ export default function CandidatesPage() {
 
   const [form, setForm] = useState<{ from: string; to: string } | null>(null);
   const current = form ?? { from: from ?? "", to: to ?? "" };
-  const main = settings.batch.main_horizon;
   const label = kindLabel(kind);
   // 期間を指定していれば、タブを切り替えても同じ期間のまま
   const explicit = {
@@ -185,10 +188,7 @@ export default function CandidatesPage() {
       </div>
       <p className="info" id={CANDIDATES_TOP_ID}>
         予測日ごとの{label}({kindDescription(kind, settings.batch)}
-        。メールと同じ内容)。並べ方: 上昇確率が
-        {Math.round(settings.batch.up_prob_threshold * 100)}
-        %以上で見込みがプラスの銘柄の中で、主となる日数({main}
-        日後、緑の見出し)の市場比の確率が高い順。
+        。メールと同じ内容)。並べ方: {rankingDescription(settings.batch)}
         {kind === "sector" &&
           `同じ33業種の銘柄は上から${settings.batch.sector_cap_per_sector}銘柄までにする(業種は予測した時点の33業種)。`}
         銘柄名を選ぶと銘柄詳細へ移る。銘柄名の左の「☆」で検討中銘柄に追加する(追加済みは「★」)。予測のない日(土日・祝日など)は表がありません。

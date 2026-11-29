@@ -6,11 +6,12 @@ import type { CompareResponse } from "../api/types";
 import { useApi } from "../api/useApi";
 import DateInput from "../components/DateInput";
 import ErrorMessage from "../components/ErrorMessage";
+import { MarkdownCopyButton, MarkdownCopyFallback } from "../components/MarkdownCopy";
 import Tabs from "../components/Tabs";
 import { useSettings } from "../context/contexts";
-import { copyText } from "../lib/clipboard";
 import { type Table, compareMarkdown, compareSections, conditionLines } from "../lib/compareTables";
 import { PERIOD_LABELS } from "../lib/labels";
+import { useMarkdownCopy } from "../lib/useMarkdownCopy";
 import { usePageTitle } from "../lib/usePageTitle";
 
 type Period = "1M" | "3M" | "ALL";
@@ -75,12 +76,10 @@ export default function AccuracyComparePage() {
   const data = res.data;
   const topN = settings.web.compare_sector_top_n;
   // コピーの結果(コピーできなかったときは、手で選べるように Markdown を出す)
-  const [copy, setCopy] = useState<{ ok: boolean; text: string } | null>(null);
+  const copy = useMarkdownCopy();
 
-  const onCopy = async () => {
-    if (!data) return;
-    const text = compareMarkdown(data, settings.batch, topN);
-    setCopy({ ok: await copyText(text), text });
+  const onCopy = () => {
+    if (data) void copy.copy(compareMarkdown(data, settings.batch, topN));
   };
 
   return (
@@ -93,7 +92,7 @@ export default function AccuracyComparePage() {
           value={data?.summary_date ?? date ?? ""}
           onChange={(v) => {
             setDate(v);
-            setCopy(null);
+            copy.reset();
           }}
           enabledDates={data?.summary_dates}
         />
@@ -103,22 +102,12 @@ export default function AccuracyComparePage() {
           value={period}
           onChange={(p) => {
             setPeriod(p);
-            setCopy(null);
+            copy.reset();
           }}
         />
-        <button type="button" className="btn" disabled={!data || data.summary_date === null} onClick={() => void onCopy()}>
-          Markdown でコピー
-        </button>
-        {copy?.ok && <span className="condinfo">コピーしました</span>}
+        <MarkdownCopyButton disabled={!data || data.summary_date === null} onClick={onCopy} result={copy.result} />
       </div>
-      {copy && !copy.ok && (
-        <div className="panel">
-          <p className="info">
-            コピーできませんでした(ブラウザーが許可していません)。下の枠の中を全て選んでコピーしてください
-          </p>
-          <textarea aria-label="コピーする Markdown" className="mdcopy" readOnly value={copy.text} rows={12} />
-        </div>
-      )}
+      <MarkdownCopyFallback result={copy.result} />
       {res.error && <ErrorMessage message={res.error} />}
       {res.loading && <p className="loading">読み込み中…</p>}
       {data && data.summary_date === null && <p className="info">検証結果はまだありません</p>}

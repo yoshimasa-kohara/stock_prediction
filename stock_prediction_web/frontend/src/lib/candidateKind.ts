@@ -29,3 +29,17 @@ export function kindDescription(kind: CandidateKind, batch: BatchSettings): stri
 export function kindParam(kind: CandidateKind): Record<string, string> {
   return kind === "sector" ? { kind } : {};
 }
+
+/**
+ * 買い候補の並べ方の説明(2026-11-27 から方式B。評価の改善案 B7)。
+ * 方式B でも、業種比の確率がない日(業種比用のモデルがない日と、方式B を入れる前の予測)は、市場比の確率が高い順に並べている
+ */
+export function rankingDescription(batch: BatchSettings): string {
+  const filter = `上昇確率が${Math.round(batch.up_prob_threshold * 100)}%以上で見込みがプラスの銘柄の中で、主となる日数(${batch.main_horizon}日後、緑の見出し)の`;
+  if (batch.ranking_method !== "B") return `${filter}市場比の確率が高い順。`;
+  const rel = Math.round(batch.blend_weight_rel * 10);
+  return (
+    `${filter}市場比の確率と業種比の確率を、それぞれ候補の中の順位の割合にして${rel}:${10 - rel}で混ぜた点数が高い順` +
+    "(業種比の確率がない日は、市場比の確率が高い順)。"
+  );
+}

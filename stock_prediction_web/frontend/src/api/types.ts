@@ -25,7 +25,7 @@ export interface WebSettings {
   accuracy_stock_min_count_all: number;
   accuracy_stock_min_count_top: number;
   accuracy_stock_page_size: number;
-  /** 的中率: 銘柄別・業種別の予想の向きの選択肢(up: 上昇予想、down: 下降予想。この順)と初期値 */
+  /** 的中率: 銘柄別・業種別の予想の向きの選択肢(up: 上昇予測、down: 下降予測。この順)と初期値 */
   accuracy_directions: Record<string, string>;
   accuracy_direction_default: string;
   /** ランキング: 1回の件数と、「買い候補の常連」で数える予測日の数 */
@@ -43,6 +43,12 @@ export interface BatchSettings {
   /** 買い候補(業種分散)の銘柄数と、同じ33業種の上限 */
   buy_candidate_sector_count: number;
   sector_cap_per_sector: number;
+  /** 買い候補の並べ方の方式(B: 市場比と業種比の順位を混ぜる、R: 市場比の確率が高い順)と、方式B の市場比の重み(0.7) */
+  ranking_method: string;
+  blend_weight_rel: number;
+  /** 業種の除外(評価の改善案 A1-10-4)の日数とボーダー(-0.04 = -4%) */
+  sector_exclude_days: number;
+  sector_exclude_threshold: number;
   bb_days: number;
   up_prob_threshold: number;
   rel_prob_threshold: number;
@@ -173,7 +179,16 @@ export interface CandidatesResponse {
   fallback_note: string | null;
   /** 予測日の相場の状態。計算できない日は null */
   market_state: MarketState | null;
+  /** 除外の業種(業種の強さの低い順)。除外がない日は空、業種の強さの行がない日(機能を入れる前の予測)は null */
+  excluded_sectors: ExcludedSector[] | null;
   candidates: CandidateRow[];
+}
+
+/** 除外の業種の1業種。strength は業種の強さ(-0.074 = -7.4%) */
+export interface ExcludedSector {
+  code: string;
+  name: string;
+  strength: number;
 }
 
 /** GET /api/candidates/range(予測がある日ごと。古い日が先) */
@@ -381,6 +396,16 @@ export interface SoldRow {
 }
 
 /** GET /api/holdings */
+/** /api/holdings/history(保有中のグラフ。営業日ごとの評価額と損益) */
+export interface HoldingsHistoryResponse {
+  points: { date: string; value: number; pnl: number }[];
+}
+
+/** /api/holdings/sold-history(売却済みのグラフ。売却日ごとの累計) */
+export interface SoldHistoryResponse {
+  points: { date: string; sell_amount: number; pnl: number }[];
+}
+
 export interface HoldingsResponse {
   judge_date: string | null;
   groups: HoldingGroup[];
@@ -793,4 +818,53 @@ export interface RankingsResponse {
   rows: RankingRow[];
   market_options: string[];
   sector_options: Option[];
+}
+
+/** 業種の騰落: 実際の騰落率の1セル(diff は市場との差。市場全体の行は null) */
+export interface SectorChangeCell {
+  median: number | null;
+  up_rate: number | null;
+  down_rate: number | null;
+  count: number;
+  diff: number | null;
+}
+
+/** 業種の騰落: 実際の騰落率の列(月)。partial は月の途中(end_date まで) */
+export interface SectorTrendMonth {
+  month: string;
+  end_date: string;
+  partial: boolean;
+}
+
+/** GET /api/sector-trend/changes(months は古い順、sectors は業種コードの順) */
+export interface SectorChangesResponse {
+  from_month: string;
+  to_month: string;
+  max_months: number;
+  min_count: number;
+  months: SectorTrendMonth[];
+  sectors: { sector33_code: string; sector33: string; cells: Record<string, SectorChangeCell> }[];
+  market: Record<string, SectorChangeCell>;
+}
+
+/** 業種の騰落: 予測の的中率の1セル(codes は銘柄数、base_rate は予測を見ずに当たる割合、lift は上乗せ) */
+export interface SectorHitCell {
+  hit_rate: number | null;
+  count: number;
+  codes: number;
+  base_rate: number | null;
+  lift: number | null;
+}
+
+/** GET /api/sector-trend/accuracy(months は古い順、sectors は業種コードの順、total は全業種の合計) */
+export interface SectorAccuracyTrendResponse {
+  from_month: string;
+  to_month: string;
+  horizon: number;
+  direction: string;
+  max_months: number;
+  min_count: number;
+  months: string[];
+  sectors: { sector33_code: string; sector33: string; cells: Record<string, SectorHitCell> }[];
+  total: Record<string, SectorHitCell>;
 }

@@ -13,6 +13,7 @@ import RankingsPage from "./pages/RankingsPage";
 import ResultsPage from "./pages/ResultsPage";
 import RunsPage from "./pages/RunsPage";
 import SearchPage from "./pages/SearchPage";
+import SectorTrendPage from "./pages/SectorTrendPage";
 import TopPage from "./pages/TopPage";
 import WatchStocksPage from "./pages/WatchStocksPage";
 
@@ -35,6 +36,7 @@ export default function App() {
             <Route path="rankings" element={<RankingsPage />} />
             <Route path="holdings" element={<HoldingsPage />} />
             <Route path="watch-stocks" element={<WatchStocksPage />} />
+            <Route path="sector-trend" element={<SectorTrendPage />} />
             <Route
               path="accuracy"
               element={

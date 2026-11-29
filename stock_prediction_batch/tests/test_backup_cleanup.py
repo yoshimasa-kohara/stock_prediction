@@ -78,18 +78,18 @@ def test_DBとモデルをNASに保存する(conn: psycopg.Connection[DictRow], 
 
 
 class FakeCompleted:
-    def __init__(self, code: int, stderr: str = "") -> None:
+    def __init__(self, code: int, stderr: bytes = b"") -> None:
         self.returncode = code
         self.stderr = stderr
 
 
-def _fake_dump(code: int = 0, size: int = 10) -> Any:
+def _fake_dump(code: int = 0, size: int = 10, stderr: bytes = "pg_dump: error: 接続できません".encode()) -> Any:
     def run(command: list[str], **kwargs: Any) -> FakeCompleted:
         if code == 0:
             Path(command[command.index("-f") + 1]).write_bytes(b"x" * size)
         # DB のパスワード(テストでは conftest.py が環境変数 DB_PASSWORD に入れた値)を pg_dump に渡す
         assert kwargs["env"]["PGPASSWORD"] == os.environ["DB_PASSWORD"]
-        return FakeCompleted(code, "pg_dump: error: 接続できません")
+        return FakeCompleted(code, stderr)
 
     return run
 
@@ -128,6 +128,37 @@ def test_pg_dumpがない場合は失敗(conn: psycopg.Connection[DictRow], monk
     monkeypatch.setattr(backup_core, "run_command", subprocess.run)
     with pytest.raises(BatchError, match="pg_dump を実行できませんでした"):
         backup_core.run_backup(D)
+
+
+def test_pg_dumpのCP932のエラー文が文字化けしない(
+    conn: psycopg.Connection[DictRow], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    message = "pg_dump: エラー: 問い合わせが失敗しました".encode("cp932")
+    monkeypatch.setattr(backup_core, "run_command", _fake_dump(code=1, stderr=message))
+    with pytest.raises(BatchError, match="pg_dump: エラー: 問い合わせが失敗しました"):
+        backup_core.run_backup(D)
+
+
+def test_pg_dumpのUTF8のエラー文も読める(conn: psycopg.Connection[DictRow], monkeypatch: pytest.MonkeyPatch) -> None:
+    message = "pg_dump: エラー: 問い合わせが失敗しました".encode()
+    monkeypatch.setattr(backup_core, "run_command", _fake_dump(code=1, stderr=message))
+    with pytest.raises(BatchError, match="pg_dump: エラー: 問い合わせが失敗しました"):
+        backup_core.run_backup(D)
+
+
+def test_pg_dumpのエラー文からLOCK_TABLEの行を除く(
+    conn: psycopg.Connection[DictRow], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lines = [
+        "pg_dump: エラー: 問い合わせが失敗しました",
+        "pg_dump: 詳細: クエリ: LOCK TABLE public.holding IN ACCESS SHARE MODE",
+    ]
+    message = "\n".join(lines).encode("cp932")
+    monkeypatch.setattr(backup_core, "run_command", _fake_dump(code=1, stderr=message))
+    with pytest.raises(BatchError) as e:
+        backup_core.run_backup(D)
+    assert "問い合わせが失敗しました" in str(e.value)
+    assert "LOCK TABLE" not in str(e.value)
 
 
 def test_NASに書き込めない場合は失敗(
@@ -228,6 +259,12 @@ def test_古いデータとファイルを削除する(conn: psycopg.Connection[
         " VALUES (%s, 5, 'ALL', %s, 'v', 1, 1, 1, 1, 0, 0, 0, 1, 0, 0, 0)",
         (old, old),
     )
+    # 業種の強さ: 予測と同じ保持期間で、その予測日の予測が全て消えた日の分だけ削除
+    # (old は予測が残るので残す。2024-07-02 は予測がないので消す。保持期間の中の日は予測がなくても残す)
+    for d in (old, date(2024, 7, 2), date(2024, 7, 4)):
+        conn.execute(
+            "INSERT INTO sector_strength (pred_date, sector33_code, is_excluded) VALUES (%s, '7050', true)", (d,)
+        )
     # 実行履歴: 365日前より前を削除
     run_id = run_history.start_run("DAILY", "COLLECT", date(2025, 7, 1))
     conn.execute("UPDATE run_history SET started_at = %s WHERE run_id = %s", (datetime(2025, 7, 1, 19), run_id))
@@ -253,8 +290,10 @@ def test_古いデータとファイルを削除する(conn: psycopg.Connection[
     result = cleanup_core.run_cleanup(D)
 
     assert result.deleted_rows == {
-        "株価日足": 1, "指数日足": 1, "予測・検証": 2, "実行履歴": 1, "バリュエーション指標": 1
+        "株価日足": 1, "指数日足": 1, "予測・検証": 2, "業種の強さ": 1, "実行履歴": 1, "バリュエーション指標": 1
     }  # fmt: skip
+    strength_left = conn.execute("SELECT pred_date FROM sector_strength ORDER BY pred_date").fetchall()
+    assert [r["pred_date"] for r in strength_left] == [old, date(2024, 7, 4)]
     index_left = conn.execute("SELECT trade_date FROM index_daily_price").fetchall()
     assert [r["trade_date"] for r in index_left] == [date(2006, 7, 4)]
     left = [r["code"] for r in conn.execute("SELECT code FROM prediction ORDER BY code").fetchall()]

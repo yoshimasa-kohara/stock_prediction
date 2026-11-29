@@ -12,7 +12,10 @@
 - `frontend\` : 画面(React + TypeScript、Vite)。`src\pages\` 画面、`src\components\` 部品、`src\lib\format.ts` 書式
 - 買い候補の画面は、予測日の期間(開始日・終了日)で `/api/candidates/range` を呼び、予測日ごとに表示する(新しい日が上)。
   期間の初期値は、予測がある日を新しい順に `CANDIDATES_DEFAULT_DAYS` 日分(`src\lib\candidateRange.ts`)。1回に表示できるのは `CANDIDATES_RANGE_MAX_MONTHS` か月まで。
-  日経平均のブロック(`src\components\LatestMarketBlock.tsx`)は、期間やタブに関係なく最新の日のものを出す
+  日経平均のブロック(`src\components\LatestMarketBlock.tsx`)は、期間やタブに関係なく最新の日のものを出す。
+  その日に買い候補から外した業種(業種の除外)は `src\components\SectorExcludeLine.tsx` で出す(文言はメールと同じ。`src\lib\sectorExclusion.ts`)
+- 業種の騰落の画面(`/sector-trend`)は、`api\routers\sector_trend.py` がバッチの `core.sector_monthly_core` で集計した値を出す。
+  精度の比較と業種の騰落の表は、`src\lib\markdownCopy.ts` で Markdown にしてコピーできる
 - `screenshot\` : 画面イメージ(PNG)を撮る道具。架空の値をテスト用の DB に入れ(`make_sample_db.py`)、本物の画面を撮る(`capture.py`)。
   画面を変えたら `npm run build` の後に `.venv\Scripts\python -m screenshot.capture` で撮り直す(使い方は `screenshot\README.md`)
 - `tests\` : API のテスト(pytest)。画面のテストは `frontend\src` の `*.test.ts(x)`(Vitest)

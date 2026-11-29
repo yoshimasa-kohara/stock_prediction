@@ -1,14 +1,25 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { type ReactElement, cloneElement } from "react";
 import { vi } from "vitest";
 
 import type { PricesResponse } from "../api/types";
-import { HOLDINGS, PRICES } from "../test/apiData";
+import { HOLDINGS, HOLDINGS_HISTORY, PRICES, SOLD_HISTORY } from "../test/apiData";
 import { chartState, resetChart } from "../test/chartMock";
 import type { FakeResponse } from "../test/fixtures";
 import { renderApp, urlsOf } from "../test/renderApp";
 
 vi.mock("lightweight-charts", async () => (await import("../test/chartMock")).createChartMock());
+// jsdom では大きさが 0 になり、グラフを描かないので、決まった大きさで描く
+vi.mock("recharts", async (importOriginal) => {
+  const mod = await importOriginal<typeof import("recharts")>();
+  return {
+    ...mod,
+    ResponsiveContainer: ({ children }: { children: ReactElement<{ width?: number; height?: number }> }) => (
+      <div>{cloneElement(children, { width: 800, height: 280 })}</div>
+    ),
+  };
+});
 
 const STOCKS = [
   { code: "11340", name: "サンプル工業B", market: "プライム", sector33: "機械" },
@@ -22,6 +33,8 @@ function handler(send: Send = () => undefined) {
   return (p: string, q: URLSearchParams, method: string, body: unknown) => {
     if (method !== "GET") return send(method, p, body);
     if (p === "/api/holdings") return { body: HOLDINGS };
+    if (p === "/api/holdings/history") return { body: HOLDINGS_HISTORY };
+    if (p === "/api/holdings/sold-history") return { body: SOLD_HISTORY };
     if (p === "/api/stocks/11300/prices") return { body: SOLD_PRICES };
     if (p === "/api/stocks/search") {
       const text = (q.get("q") ?? "").toUpperCase();
@@ -667,5 +680,187 @@ describe("保有銘柄", () => {
     await screen.findByRole("dialog");
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("両方のタブで、表示件数の上にグラフと凡例を出す", async () => {
+    const user = userEvent.setup();
+    renderApp("/holdings", handler());
+    const open = await screen.findByTestId("holdings-open-chart");
+    expect(await within(open).findByText("評価額(左の目盛り)")).toBeInTheDocument();
+    expect(within(open).getByText("損益(右の目盛り)")).toBeInTheDocument();
+    // 凡例は黒の線(金額)が先、赤の線(損益)が後
+    const legend = (chart: HTMLElement) =>
+      Array.from(chart.querySelectorAll(".recharts-legend-item-text")).map((e) => e.textContent);
+    expect(legend(open)).toEqual(["評価額(左の目盛り)", "損益(右の目盛り)"]);
+    // 凡例の印は、黒の線(1色)と損益(赤と青を半分ずつ)で、同じ長さ。丸は付けない
+    const icons = (chart: HTMLElement) =>
+      Array.from(chart.querySelectorAll(".recharts-legend-item svg")).map((svg) => ({
+        width: svg.getAttribute("width"),
+        lines: Array.from(svg.querySelectorAll("line")).map((e) =>
+          ["x1", "x2", "stroke"].map((name) => e.getAttribute(name)),
+        ),
+        others: svg.querySelectorAll("path, circle").length,
+      }));
+    const expectedIcons = [
+      { width: "42", lines: [["0", "42", "#000000"]], others: 0 },
+      {
+        width: "42",
+        lines: [
+          ["0", "21", "#c00000"],
+          ["21", "42", "#0055cc"],
+        ],
+        others: 0,
+      },
+    ];
+    expect(icons(open)).toEqual(expectedIcons);
+    // 見出しは、グラフの白い枠の中の h2
+    const heading = (chart: HTMLElement) => chart.closest(".panel")!.querySelector("h2")!.textContent;
+    expect(heading(open)).toBe("保有中の評価額と損益の推移");
+    const beforeCount = (chart: HTMLElement) =>
+      chart.compareDocumentPosition(screen.getByText(/^表示 .*件$/)) & Node.DOCUMENT_POSITION_FOLLOWING;
+    expect(beforeCount(open)).toBeTruthy();
+    await user.click(screen.getByRole("tab", { name: "売却済み(1)" }));
+    const sold = await screen.findByTestId("holdings-sold-chart");
+    expect(await within(sold).findByText("売値の合計(左の目盛り)")).toBeInTheDocument();
+    expect(within(sold).getByText("損益の合計(右の目盛り)")).toBeInTheDocument();
+    expect(legend(sold)).toEqual(["売値の合計(左の目盛り)", "損益の合計(右の目盛り)"]);
+    expect(icons(sold)).toEqual(expectedIcons);
+    expect(beforeCount(sold)).toBeTruthy();
+    expect(screen.queryByTestId("holdings-open-chart")).toBeNull();
+  });
+
+  /** 保有中のグラフを、指定した [評価額, 損益] の点で出す */
+  async function openChart(values: [number, number][]) {
+    const points = values.map(([value, pnl], i) => ({ date: `2026-07-${String(i + 1).padStart(2, "0")}`, value, pnl }));
+    const base = handler();
+    renderApp("/holdings", (p, q, method, body) =>
+      p === "/api/holdings/history" ? { body: { points } } : base(p, q, method, body),
+    );
+    const chart = await screen.findByTestId("holdings-open-chart");
+    await within(chart).findByText("損益(右の目盛り)");
+    return chart;
+  }
+  /** 線の色。並びは 黒(金額)、損益 の順 */
+  const strokes = (chart: HTMLElement) =>
+    Array.from(chart.querySelectorAll(".recharts-line-curve")).map((e) => e.getAttribute("stroke"));
+  const stops = (chart: HTMLElement) =>
+    Array.from(chart.querySelectorAll("linearGradient stop")).map((e) => [
+      Number(e.getAttribute("offset")),
+      e.getAttribute("stop-color"),
+    ]);
+
+  it("損益が 0 をまたぐときは、線を 0 の位置で赤から青に切り替える", async () => {
+    const chart = await openChart([
+      [1000000, 30000],
+      [960000, -10000],
+    ]);
+    const gradient = chart.querySelector("linearGradient")!;
+    expect(strokes(chart)).toEqual(["#000000", `url(#${gradient.id})`]);
+    expect(stops(chart)).toEqual([
+      [0.75, "#c00000"],
+      [0.75, "#0055cc"],
+    ]);
+    // 凡例の文字は、黒の線が黒、損益が赤
+    expect(within(chart).getByText("評価額(左の目盛り)")).toHaveStyle({ color: "#000000" });
+    expect(within(chart).getByText("損益(右の目盛り)")).toHaveStyle({ color: "#c00000" });
+  });
+
+  it.each([
+    ["全部 0以上", [0, 5000], "#c00000"],
+    ["全部 0未満", [-5000, -1000], "#0055cc"],
+    ["点が1つ(プラス)", [5000], "#c00000"],
+    ["点が1つ(マイナス)", [-5000], "#0055cc"],
+    ["値が全て同じ", [-5000, -5000], "#0055cc"],
+  ])("損益が%sなら、単色の線にする", async (_name, pnls, color) => {
+    const chart = await openChart(pnls.map((pnl) => [1000000, pnl]));
+    expect(chart.querySelector("linearGradient")).toBeNull();
+    if (pnls.length > 1) expect(strokes(chart)).toEqual(["#000000", color]);
+    // 点が1つのときは、点の色も符号に合わせる
+    else
+      await waitFor(() =>
+        expect(Array.from(chart.querySelectorAll(".recharts-line-dot")).map((e) => e.getAttribute("stroke"))).toEqual([
+          "#000000",
+          color,
+        ]),
+      );
+  });
+
+  it("Tooltip の損益は、符号に合わせて赤か青にする", async () => {
+    const chart = await openChart([
+      [1000000, 30000],
+      [960000, -10000],
+    ]);
+    const wrapper = chart.querySelector(".recharts-wrapper")!;
+    const row = (text: string) =>
+      within(chart.querySelector<HTMLElement>(".recharts-default-tooltip")!).getByText(text).closest("li");
+    fireEvent.mouseMove(wrapper, { clientX: 90, clientY: 100 });
+    await waitFor(() => expect(row("+30,000")).toHaveStyle({ color: "#c00000" }));
+    fireEvent.mouseMove(wrapper, { clientX: 710, clientY: 100 });
+    await waitFor(() => expect(row("-10,000")).toHaveStyle({ color: "#0055cc" }));
+  });
+
+  it.each([
+    ["値の範囲に合わせて", [996750, 1000000]],
+    ["値が同じでも", [1000000, 1000000]],
+  ])("左の目盛りは 0 から始めず、%s出す", async (_name, amounts) => {
+    const chart = await openChart(amounts.map((v) => [v, 100]));
+    const ticks = Array.from(
+      chart.querySelector(".recharts-yAxis-tick-labels")!.querySelectorAll(".recharts-cartesian-axis-tick-value"),
+    ).map((e) => Number(e.textContent!.replace(/,/g, "")));
+    expect(ticks.length).toBeGreaterThanOrEqual(3);
+    expect(ticks[0]).toBeGreaterThan(900000);
+    expect(ticks[0]).toBeLessThanOrEqual(Math.min(...amounts));
+    expect(ticks.at(-1)).toBeGreaterThanOrEqual(Math.max(...amounts));  });
+
+  it("売却年を変えると、グラフも year を付けて読み直す(「全て」は year なし)", async () => {
+    const user = userEvent.setup();
+    const base = { ...HOLDINGS, sold_count: 6, sold_years: [2026, 2025] };
+    const calls = renderApp("/holdings", (p, q) => {
+      if (p === "/api/holdings/sold-history") return { body: SOLD_HISTORY };
+      if (p === "/api/holdings/history") return { body: HOLDINGS_HISTORY };
+      if (p !== "/api/holdings") return undefined;
+      const year = q.get("sold_year");
+      return { body: { ...base, sold_year: year === "all" ? null : Number(year ?? 2026) } };
+    });
+    await screen.findByText("判定の日: 2026-07-22(水)");
+    await user.click(screen.getByRole("tab", { name: "売却済み(6)" }));
+    await screen.findByTestId("holdings-sold-chart");
+    const heading = (name: string) => screen.findByRole("heading", { level: 2, name });
+    expect(await heading("売却済みの累計の推移(2026年)")).toBeInTheDocument();
+    const urls = () => urlsOf(calls, "/api/holdings/sold-history");
+    expect(urls().at(-1)).toBe("/api/holdings/sold-history?year=2026");
+    await user.selectOptions(screen.getByLabelText("売却年"), "2025");
+    await waitFor(() => expect(urls().at(-1)).toBe("/api/holdings/sold-history?year=2025"));
+    expect(await heading("売却済みの累計の推移(2025年)")).toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText("売却年"), "全て");
+    await waitFor(() => expect(urls().at(-1)).toBe("/api/holdings/sold-history"));
+    expect(await heading("売却済みの累計の推移(全期間)")).toBeInTheDocument();
+  });
+
+  it("グラフの点が0件なら、グラフを出さない", async () => {
+    const user = userEvent.setup();
+    const calls = renderApp("/holdings", (p) => (p === "/api/holdings" ? { body: HOLDINGS } : { body: { points: [] } }));
+    await screen.findByText("判定の日: 2026-07-22(水)");
+    await waitFor(() => expect(urlsOf(calls, "/api/holdings/history")).toHaveLength(1));
+    expect(screen.queryByTestId("holdings-open-chart")).toBeNull();
+    expect(screen.queryByRole("heading", { level: 2 })).toBeNull();
+    await user.click(screen.getByRole("tab", { name: "売却済み(1)" }));
+    await waitFor(() => expect(urlsOf(calls, "/api/holdings/sold-history")).toHaveLength(1));
+    expect(screen.queryByTestId("holdings-sold-chart")).toBeNull();
+    expect(screen.queryByRole("heading", { level: 2 })).toBeNull();
+  });
+
+  it("保存したら、グラフも読み直す", async () => {
+    const user = userEvent.setup();
+    const calls = renderApp(
+      "/holdings",
+      handler(() => ({ body: { holding_id: 13, sold_holding_id: null, message: "保存しました" } })),
+    );
+    await screen.findByTestId("holdings-open-chart");
+    const row = screen.getByRole("link", { name: "サンプル商事C" }).closest("tr")!;
+    await user.click(within(row).getByRole("button", { name: "編集" }));
+    await user.click(dialog().getByRole("button", { name: "保存する" }));
+    await screen.findByRole("status");
+    await waitFor(() => expect(urlsOf(calls, "/api/holdings/history")).toHaveLength(2));
   });
 });

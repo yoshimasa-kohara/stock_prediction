@@ -112,8 +112,14 @@ ACCURACY_STOCK_MIN_COUNT_TOP: Final[int] = 5
 ACCURACY_STOCK_PAGE_SIZE: Final[int] = 50
 # 銘柄別・業種別の予想の向き(up: 上がると予想した日だけ、down: 下がると予想した日だけ)。
 # 上がる・下がるの判定は、バッチが is_hit を作るときと同じ(上昇確率が const.UP_PROB_THRESHOLD 以上なら上がる)
-ACCURACY_DIRECTIONS: Final[dict[str, str]] = {"up": "上昇予想", "down": "下降予想"}
+ACCURACY_DIRECTIONS: Final[dict[str, str]] = {"up": "上昇予測", "down": "下降予測"}
 ACCURACY_DIRECTION_DEFAULT: Final[str] = "up"
+# 業種の騰落(実際の騰落率と予測の的中率。業種 × 月)
+# 期間の初期値(直近の月数)と上限の月数
+SECTOR_TREND_DEFAULT_MONTHS: Final[int] = 12
+SECTOR_TREND_MAX_MONTHS: Final[int] = 60
+# 銘柄数・件数がこれ未満のセルは、画面で灰色の文字にする(判断に使いにくい)
+SECTOR_TREND_MIN_COUNT: Final[int] = 5
 # ランキング
 # 1回に表示する件数
 RANKING_PAGE_SIZE: Final[int] = 50

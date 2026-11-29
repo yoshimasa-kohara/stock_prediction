@@ -6,7 +6,7 @@ import psycopg
 import pytest
 from fastapi.testclient import TestClient
 from psycopg.rows import DictRow
-from web_sample import LAST_DAY, add_holding
+from web_sample import LAST_DAY, add_holding, price_days
 
 import const
 from api import common
@@ -379,5 +379,121 @@ def test_holdings_sold_year_specified(client: TestClient, sample: psycopg.Connec
 @pytest.mark.parametrize("value", ["", "ALL", "26", "20261", "2026年", "abcd", "-202", "２０２６"])
 def test_holdings_sold_year_bad(client: TestClient, sample: psycopg.Connection[DictRow], value: str) -> None:
     res = client.get("/api/holdings", params={"sold_year": value})
+    assert res.status_code == 400
+    assert res.json() == {"detail": "売却年が正しくありません"}
+
+
+def _add_calendar(conn: psycopg.Connection[DictRow]) -> None:
+    """取引カレンダーを入れる(株価がある日と LAST_DAY の次の日が営業日。ほかの日は非営業日)。"""
+    business = {*price_days(), LAST_DAY + timedelta(days=1)}
+    day = price_days()[0]
+    while day <= LAST_DAY + timedelta(days=1):
+        conn.execute(
+            "INSERT INTO trading_calendar (cal_date, holiday_division, is_business_day) VALUES (%s, %s, %s)"
+            " ON CONFLICT (cal_date) DO UPDATE SET is_business_day = EXCLUDED.is_business_day",
+            (day, "1" if day in business else "0", day in business),
+        )
+        day += timedelta(days=1)
+
+
+def _close_on(conn: psycopg.Connection[DictRow], code: str, day: date) -> float:
+    row = conn.execute("SELECT close FROM daily_price WHERE code = %s AND trade_date = %s", (code, day)).fetchone()
+    assert row is not None
+    return float(row["close"])
+
+
+def _assert_matches_totals(client: TestClient, point: dict[str, float]) -> None:
+    """グラフの最後の点が、一覧のカード(今の評価額・損益)と同じ。"""
+    totals = client.get("/api/holdings").json()["totals"]
+    assert point["value"] == pytest.approx(totals["value"])
+    assert point["pnl"] == pytest.approx(totals["pnl_amount"])
+
+
+def test_history(client: TestClient, sample: psycopg.Connection[DictRow]) -> None:
+    """営業日ごとの評価額と損益。購入日の前の行と、売った行は含めない。終値がない日は直前の終値で補う。"""
+    _add_calendar(sample)
+    days = price_days()[-10:]
+    add_holding(sample, "11110", "1000", 100, days[0])
+    add_holding(sample, "11120", "5000", 200, days[5])
+    add_holding(sample, "11130", "2000", 100, days[0], days[8], "2200")
+    # 始まりの日(直前の終値を使う)と途中の日の終値を消す
+    before = _close_on(sample, "11110", price_days()[-11])
+    sample.execute("DELETE FROM daily_price WHERE code = '11110' AND trade_date IN (%s, %s)", (days[0], days[7]))
+    points = client.get("/api/holdings/history").json()["points"]
+    assert [p["date"] for p in points] == [d.isoformat() for d in days]
+    assert points[0]["value"] == pytest.approx(before * 100)
+    assert points[0]["pnl"] == pytest.approx((before - 1000) * 100)
+    # 11120 は購入日の前の日は含めず、購入日から含める
+    assert points[4]["value"] == pytest.approx(_close_on(sample, "11110", days[4]) * 100)
+    a, b = _close_on(sample, "11110", days[5]), _close_on(sample, "11120", days[5])
+    assert points[5]["value"] == pytest.approx(a * 100 + b * 200)
+    assert points[5]["pnl"] == pytest.approx((a - 1000) * 100 + (b - 5000) * 200)
+    filled = _close_on(sample, "11110", days[6]) * 100 + _close_on(sample, "11120", days[7]) * 200
+    assert points[7]["value"] == pytest.approx(filled)
+    _assert_matches_totals(client, points[-1])
+
+
+def test_history_最新の終値の日より後に買った行も最後の点に入れる(
+    client: TestClient, sample: psycopg.Connection[DictRow]
+) -> None:
+    _add_calendar(sample)
+    add_holding(sample, "11110", "1000", 100, price_days()[-3])
+    add_holding(sample, "11120", "5000", 200, LAST_DAY + timedelta(days=1))
+    points = client.get("/api/holdings/history").json()["points"]
+    assert points[-1]["date"] == (LAST_DAY + timedelta(days=1)).isoformat()
+    assert len(points) == 4
+    _assert_matches_totals(client, points[-1])
+
+
+def test_history_終値がない銘柄は外す(client: TestClient, sample: psycopg.Connection[DictRow]) -> None:
+    _add_calendar(sample)
+    sample.execute("DELETE FROM daily_price WHERE code = '11120'")
+    add_holding(sample, "11120", "5000", 200, price_days()[-3])
+    assert client.get("/api/holdings/history").json() == {"points": []}
+    add_holding(sample, "11110", "1000", 100, price_days()[-3])
+    points = client.get("/api/holdings/history").json()["points"]
+    assert points[-1]["value"] == pytest.approx(close_of(sample, "11110") * 100)
+    _assert_matches_totals(client, points[-1])
+
+
+def test_history_empty(client: TestClient, sample: psycopg.Connection[DictRow]) -> None:
+    """保有中の行がなければ(売却済みだけでも)空。"""
+    _add_calendar(sample)
+    add_holding(sample, "11130", "2000", 100, date(2026, 4, 14), date(2026, 6, 12), "2200")
+    assert client.get("/api/holdings/history").json() == {"points": []}
+
+
+def test_sold_history(client: TestClient, sample: psycopg.Connection[DictRow]) -> None:
+    """売却日ごとの累計。同じ売却日は1つの点。year を指定すると、その年の0から積み上げる。"""
+    _add_sold_years(sample)
+    add_holding(sample, "11120", "500", 200, date(2025, 4, 1), date(2025, 12, 31), None)
+    points = client.get("/api/holdings/sold-history").json()["points"]
+    assert [(p["date"], p["sell_amount"], p["pnl"]) for p in points] == [
+        ("2024-12-31", 110000, 10000),
+        ("2025-01-01", 200000, 0),
+        ("2025-12-31", 530000, 30000),
+        ("2026-06-12", 890000, 90000),
+    ]
+    year = client.get("/api/holdings/sold-history?year=2025").json()["points"]
+    assert [(p["date"], p["sell_amount"], p["pnl"]) for p in year] == [
+        ("2025-01-01", 90000, -10000),
+        ("2025-12-31", 420000, 20000),
+    ]
+    # 最後の点は、一覧のカードの合計と同じ
+    for query, last in (("sold_year=all", points[-1]), ("sold_year=2025", year[-1])):
+        body = client.get(f"/api/holdings?{query}").json()
+        assert last["sell_amount"] == pytest.approx(body["sold_sell_amount"])
+        assert last["pnl"] == pytest.approx(body["sold_pnl_amount"])
+
+
+def test_sold_history_empty(client: TestClient, sample: psycopg.Connection[DictRow]) -> None:
+    add_holding(sample, "11110", "1000", 100, date(2026, 6, 1))
+    assert client.get("/api/holdings/sold-history").json() == {"points": []}
+    assert client.get("/api/holdings/sold-history?year=2020").json() == {"points": []}
+
+
+@pytest.mark.parametrize("value", ["", "26", "2026年", "abcd"])
+def test_sold_history_bad_year(client: TestClient, sample: psycopg.Connection[DictRow], value: str) -> None:
+    res = client.get("/api/holdings/sold-history", params={"year": value})
     assert res.status_code == 400
     assert res.json() == {"detail": "売却年が正しくありません"}

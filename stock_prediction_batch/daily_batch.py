@@ -4,6 +4,7 @@
 どこかで失敗したら、後の処理を止めて失敗メールを送る。
 一部の宛先にメールを送れなかった場合は、最後まで処理してから警告メールを1通送り、終了コード 1 で終わる。
 日経平均を取得できなかった場合も警告メールに入れるが、それだけなら終了コードは 0 のままにする(表示だけに使うため)。
+業種比用のモデルがなく、買い候補を方式R で並べた場合も、同じ扱いにする(予測は続ける)。
 タスクスケジューラからは daily_batch.bat 経由で、引数なしで起動する(月〜金曜 19:00)。
 
 使い方:
@@ -103,7 +104,10 @@ def run_daily(target_date: date) -> int:
             processing_date = d
             is_backfill = d != target_date
             logger.info("%s の処理を開始します%s", d.isoformat(), "(補完分)" if is_backfill else "")
-            run_predict(d, const.BATCH_TYPE_DAILY)
+            predicted = run_predict(d, const.BATCH_TYPE_DAILY)
+            # 業種比用のモデルがなく、買い候補を方式R で並べた場合は、処理を続けて、警告メールに入れる
+            if predicted.ranking_warning is not None:
+                warnings.add(f"{predicted.ranking_warning}(予測日: {d.isoformat()})", 1, minor=True)
             run_verify(d, const.BATCH_TYPE_DAILY)
             run_notify(d, is_backfill, const.BATCH_TYPE_DAILY, warnings=warnings)
             processed += 1

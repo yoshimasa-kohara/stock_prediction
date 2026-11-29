@@ -6,7 +6,9 @@ import type {
   DailyResponse,
   FinancialRow,
   FinancialsResponse,
+  HoldingsHistoryResponse,
   HoldingsResponse,
+  SoldHistoryResponse,
   HorizonValue,
   PredictionsResponse,
   PricesResponse,
@@ -16,6 +18,8 @@ import type {
   RankingsResponse,
   ScreenResponse,
   SectorAccuracyResponse,
+  SectorAccuracyTrendResponse,
+  SectorChangesResponse,
   StockAccuracyResponse,
   StockInfo,
   WatchCodesResponse,
@@ -49,6 +53,7 @@ export const CANDIDATES: CandidatesResponse = {
   code_count: 3961,
   fallback_note: null,
   market_state: { state: "弱い", above25: 0.321, ret20: -0.021, index_trend: null },
+  excluded_sectors: null,
   candidates: [
     {
       rank: 1,
@@ -238,6 +243,17 @@ export const PREDICTIONS: PredictionsResponse = {
     { pred_date: "2026-06-30", horizon: 20, target_date: "2026-07-28", up_prob: 0.5, rel_prob: 0.5, pred_price: 3700, base_price: 3700, actual_price: null, change_rate: null, is_hit: null, verify_status: "UNVERIFIABLE", buy_rank: null },
   ],
   history_limit: 4,
+};
+
+export const HOLDINGS_HISTORY: HoldingsHistoryResponse = {
+  points: [
+    { date: "2026-07-21", value: 1000000, pnl: -90600 },
+    { date: "2026-07-22", value: 996750, pnl: -93850 },
+  ],
+};
+
+export const SOLD_HISTORY: SoldHistoryResponse = {
+  points: [{ date: "2026-06-12", sell_amount: 168800, pnl: 16800 }],
 };
 
 export const HOLDINGS: HoldingsResponse = {
@@ -831,4 +847,66 @@ export const FINANCIALS_EMPTY: FinancialsResponse = {
   revisions: [],
   dividend_yield: null,
   dividend: null,
+};
+
+/** 業種の騰落: 実際の騰落率の1セル */
+const sectorChange = (median: number | null, up: number, down: number, count: number, diff: number | null = null) => ({
+  median,
+  up_rate: up,
+  down_rate: down,
+  count,
+  diff,
+});
+
+/** GET /api/sector-trend/changes(11月は途中。その他は銘柄数が少ない) */
+export const SECTOR_TREND_CHANGES: SectorChangesResponse = {
+  from_month: "2026-10",
+  to_month: "2026-11",
+  max_months: 60,
+  min_count: 5,
+  months: [
+    { month: "2026-10", end_date: "2026-10-30", partial: false },
+    { month: "2026-11", end_date: "2026-11-27", partial: true },
+  ],
+  sectors: [
+    {
+      sector33_code: "3050",
+      sector33: "銀行業",
+      cells: { "2026-10": sectorChange(0.032, 0.62, 0.35, 80, 0.012), "2026-11": sectorChange(-0.05, 0.2, 0.8, 80, -0.06) },
+    },
+    { sector33_code: "3650", sector33: "電気機器", cells: { "2026-11": sectorChange(0.04, 0.7, 0.3, 200, 0.03) } },
+    // その他は最新の月の値が一番高くても、一番下(市場全体の直前)に置く
+    {
+      sector33_code: "9999",
+      sector33: "その他",
+      cells: { "2026-10": sectorChange(0.2, 1, 0, 1, 0.18), "2026-11": sectorChange(0.3, 1, 0, 1, 0.29) },
+    },
+  ],
+  market: { "2026-10": sectorChange(0.02, 0.55, 0.43, 3800), "2026-11": sectorChange(0.01, 0.5, 0.48, 3790) },
+};
+
+/** 業種の騰落: 予測の的中率の1セル */
+const sectorHit = (hit: number, count: number, codes: number, base: number, lift: number) => ({
+  hit_rate: hit,
+  count,
+  codes,
+  base_rate: base,
+  lift,
+});
+
+/** GET /api/sector-trend/accuracy(電気機器は銘柄数が少ない。その他は上乗せが一番高いが一番下) */
+export const SECTOR_TREND_ACCURACY: SectorAccuracyTrendResponse = {
+  from_month: "2026-10",
+  to_month: "2026-11",
+  horizon: 20,
+  direction: "up",
+  max_months: 60,
+  min_count: 5,
+  months: ["2026-10"],
+  sectors: [
+    { sector33_code: "3050", sector33: "銀行業", cells: { "2026-10": sectorHit(0.43, 1600, 80, 0.47, -0.04) } },
+    { sector33_code: "3650", sector33: "電気機器", cells: { "2026-10": sectorHit(0.6, 4, 3, 0.52, 0.08) } },
+    { sector33_code: "9999", sector33: "その他", cells: { "2026-10": sectorHit(0.9, 20, 6, 0.5, 0.4) } },
+  ],
+  total: { "2026-10": sectorHit(0.52, 76000, 3800, 0.5, 0.02) },
 };

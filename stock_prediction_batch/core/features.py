@@ -132,6 +132,11 @@ EXTRA_FEATURE_GROUPS: dict[str, list[str]] = {
         "trend_slope_60d",  # 直近60営業日の終値の回帰直線の傾き ÷ 今日の終値
         "trend_r2_20d",  # 直近20営業日の終値の、回帰直線への当てはまりの良さ(0〜1)
     ],
+    # 業種の勢い(改善案 X)。同じ33業種の中央値が、市場全体の中央値よりどれだけ上か。中央値は対象の市場の全銘柄で計算する
+    "sector_trend": [
+        "sector_mkt_ret_20d",  # 同じ33業種の ret_20d の中央値 − 市場全体の ret_20d の中央値
+        "sector_mkt_ret_60d",  # 同じ33業種の ret_60d の中央値 − 市場全体の ret_60d の中央値
+    ],
 }
 # 特徴量の候補の名前(重複を除き、出てきた順)
 EXTRA_FEATURE_NAMES: list[str] = list(dict.fromkeys(name for names in EXTRA_FEATURE_GROUPS.values() for name in names))
@@ -641,19 +646,28 @@ def _price_features(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def _market_features(df: pd.DataFrame) -> pd.DataFrame:
-    """市場全体と、業種の中での強さ(No.27〜30、No.33)。中央値は対象の市場の全銘柄で計算する。"""
+    """市場全体と、業種の中での強さ(No.27〜30、No.33)と、特徴量の候補の業種の勢い。
+
+    市場全体と業種の勢いの中央値は、対象の市場の全銘柄で計算する。
+    """
     in_market = df["market_code"].isin(const.TARGET_MARKET_CODES)
-    medians = (
-        df.loc[in_market]
-        .groupby("trade_date")[["ret_1d", "ret_5d", "ret_20d"]]
-        .median()
-        .rename(columns={"ret_1d": "mkt_ret_1d", "ret_5d": "mkt_ret_5d", "ret_20d": "_mkt_ret_20d"})
-    )
+    renames = {"ret_1d": "mkt_ret_1d", "ret_5d": "mkt_ret_5d", "ret_20d": "_mkt_ret_20d", "ret_60d": "_mkt_ret_60d"}
+    medians = df.loc[in_market].groupby("trade_date")[list(renames)].median().rename(columns=renames)
     df = df.join(medians, on="trade_date")
     df["rel_ret_5d"] = df["ret_5d"] - df["mkt_ret_5d"]
     df["rel_ret_20d"] = df["ret_20d"] - df["_mkt_ret_20d"]
     sector_median = df.groupby(["trade_date", "sector33_code"], dropna=False)["ret_5d"].transform("median")
     df["sector_rel_ret_5d"] = (df["ret_5d"] - sector_median).where(df["sector33_code"].notna())
+    # 特徴量の候補: 業種の勢い(業種の中央値 − 市場全体の中央値)。業種がない行は空
+    sector_medians = (
+        df.loc[in_market]
+        .groupby(["trade_date", "sector33_code"])[["ret_20d", "ret_60d"]]
+        .median()
+        .add_prefix("_sector_")
+    )
+    df = df.join(sector_medians, on=["trade_date", "sector33_code"])
+    for n in (20, 60):
+        df[f"sector_mkt_ret_{n}d"] = df[f"_sector_ret_{n}d"] - df[f"_mkt_ret_{n}d"]
     df["sector33"] = _to_int_code(df["sector33_code"])
     df["market"] = _to_int_code(df["market_code"])
     return df

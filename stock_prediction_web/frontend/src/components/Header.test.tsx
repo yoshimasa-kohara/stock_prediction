@@ -19,7 +19,12 @@ describe("Header(上のメニュー)", () => {
     const nav = screen.getByRole("navigation", { name: "メニュー" });
     const links = Array.from(nav.querySelectorAll("a")).map((a) => [a.textContent, a.getAttribute("href")]);
     expect(links).toEqual(MENU_ITEMS.map((m) => [m.label, m.path]));
-    expect(links).toHaveLength(10);
+    expect(links).toHaveLength(11);
+    // 「業種の騰落」は「ランキング」のすぐ後ろ(「保有銘柄」の前)
+    expect(links.map(([label]) => label)).toEqual([
+      "トップ", "買い候補", "買い候補と実際の株価", "銘柄検索", "ランキング", "業種の騰落",
+      "保有銘柄", "検討中銘柄", "的中率", "精度の比較", "実行履歴",
+    ]);
   });
 
   it.each([
@@ -28,6 +33,7 @@ describe("Header(上のメニュー)", () => {
     ["/candidates/results", "買い候補と実際の株価"],
     ["/search", "銘柄検索"],
     ["/rankings?type=regular", "ランキング"],
+    ["/sector-trend", "業種の騰落"],
     ["/holdings", "保有銘柄"],
     ["/watch-stocks", "検討中銘柄"],
     ["/accuracy", "的中率"],

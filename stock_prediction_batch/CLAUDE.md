@@ -30,10 +30,11 @@
 - `*.py`(直下)  : 実行ファイル。引数の解釈と、`core` の呼び出しだけを行う
 - `const.py`     : 数値・文字列の設定値(`import const` で読む)
 - `common\`      : 共通の部品(DB 接続、ログ、引数、J-Quants の呼び出し、リクエストの上限、メール、実行履歴、営業日、銘柄コードの表示)
-- `core\`        : 各処理の本体(`*_core.py`)、特徴量の計算(`features.py`)、トレンドラインの計算(`trendline.py`)、日経平均の取得(`index_collect_core.py`)、相場の状態(強い・普通・弱い)の計算と文言(`market_state_core.py`)
+- `core\`        : 各処理の本体(`*_core.py`)、特徴量の計算(`features.py`)、トレンドラインの計算(`trendline.py`)、日経平均の取得(`index_collect_core.py`)、相場の状態(強い・普通・弱い)の計算と文言(`market_state_core.py`)、業種の強さと除外の業種(`sector_strength.py`)、業種 × 月の騰落率と的中率の集計(`sector_monthly_core.py`。画面の業種の騰落が使う)
 - `etc\db\sql\`  : `create_tables.sql`(テーブル定義。**各 CREATE TABLE の前に DROP TABLE があり、実行すると全データが消える**)
 - `tests\`       : テスト。`sample_data.py` は架空のデータ
-- `tools\`       : 調査・評価用の道具(本番のバッチからは呼ばない)
+- `tools\`       : 調査・評価用の道具(本番のバッチからは呼ばない)。
+  `make_mail_sample.py` は通知メールの見本(HTML)を架空の値で作る(DB は使わず、メールも送らない)
 - `logs\`、`models\` : ログと学習済みモデル(Git の対象外)
 
 ## 書き方の決まり
@@ -52,6 +53,10 @@
 - 上昇確率は、学習のときに作る補正の対応表(`core\calibration.py`)で直してから登録する。対応表がない古いモデルは補正せずに使い、WARNING を出す
 - 買い候補は2つ。買い候補(`buy_rank`。上位 `BUY_CANDIDATE_COUNT` 件)と、買い候補(業種分散。`buy_rank_sector`。同じ33業種は `SECTOR_CAP_PER_SECTOR` 銘柄まで)。
   条件を満たす銘柄が足りない日は、上昇確率の条件を上位 `BUY_CANDIDATE_FALLBACK_TOP_RATE` に置き換えて選び直す
+- 買い候補の並べ方は `RANKING_METHOD`(今は方式B)。方式B は、市場比の確率と業種比の確率を候補の中の順位の割合にし、`BLEND_WEIGHT_REL` : 1 − `BLEND_WEIGHT_REL` で混ぜた点数の順。
+  業種比用のモデル(`SECTOR_REL_PROB`)は主となる日数(`MAIN_HORIZON`)だけ作る。ない場合は方式R(市場比の確率の順)で並べ、WARNING を出す
+- 業種の除外: 業種の強さ(`SECTOR_EXCLUDE_DAYS` 日の値動きの、市場の中央値との差の業種ごとの中央値)が `SECTOR_EXCLUDE_THRESHOLD` 未満の業種の銘柄は、その日の買い候補から外す。
+  予測のバッチが `sector_strength` テーブルに登録し、メールと画面が読む。行がない予測日は、この機能を入れる前の予測として扱う
 - 画面とメールの銘柄コードは `common\stock_code.py` の `display_code` で出す(5桁目が 0 なら4桁。DB は5桁のまま)
 - 検討中銘柄(watch_stock)は画面だけが読み書きする。メールとバッチの処理には使わない
 - 保有銘柄(holding)は購入ごとに1行。メールでは銘柄ごとにまとめて平均買値で表示・判定する(`core\notify_core.py` の `average_buy_price`)。

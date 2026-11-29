@@ -7,6 +7,7 @@ import AccuracyTables, { RankAccuracyPanel } from "../components/AccuracyTables"
 import ErrorMessage from "../components/ErrorMessage";
 import MarketBlock from "../components/MarketBlock";
 import PredictionTable from "../components/PredictionTable";
+import SectorExcludeLine from "../components/SectorExcludeLine";
 import StockName from "../components/StockName";
 import { useSettings, useStatus } from "../context/contexts";
 import { calibrationLine, gapPoints } from "../lib/calibration";
@@ -102,6 +103,8 @@ export default function TopPage() {
             {candidates.data?.pred_date ? `。予測日 ${candidates.data.pred_date}` : ""})
           </h2>
           {candidates.error && <ErrorMessage message={candidates.error} />}
+          {/* 業種の除外の2行(メールと同じ。行がない日は出さない) */}
+          {candidates.data && <SectorExcludeLine sectors={candidates.data.excluded_sectors} />}
           {candidates.data && (
             <PredictionTable rows={top} horizons={[main]} mainHorizon={main} emptyMessage="買い候補はありません" />
           )}

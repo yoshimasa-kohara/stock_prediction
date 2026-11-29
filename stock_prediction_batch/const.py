@@ -22,10 +22,30 @@ BUY_CANDIDATE_SECTOR_COUNT: Final[int] = 30
 BUY_CANDIDATE_FALLBACK_TOP_RATE: Final[float] = 0.25
 # 買い候補(業種分散)で、同じ33業種から選ぶ銘柄の上限。33業種がない銘柄は、銘柄ごとに別の業種として扱う
 SECTOR_CAP_PER_SECTOR: Final[int] = 3
+# 業種の除外(評価の改善案 A1-10-4)。買い候補が銀行株などに偏る対策で、予測日までの値動きが市場より大きく弱い業種の
+# 銘柄を、その日の買い候補と買い候補(業種分散)に出さない(core/sector_strength.py)。
+#   銘柄の強さ(N) = 銘柄の ret_Nd − 同じ予測日の対象の市場の全銘柄の ret_Nd の中央値
+#   業種の強さ(N) = 同じ予測日・同じ33業種の銘柄の、銘柄の強さ(N)の中央値
+#   業種の強さがボーダー未満の業種を「除外の業種」にする。33業種がない銘柄は外さない
+# 根拠: logs/evaluate_20261125_2055.csv(評価ツールで、A1-10-4 が L より銀行業の割合を下げ、成績を落とさなかった)と、
+# logs/simulate_sector_20261126_1052.md(本番の予測に当てはめた結果。L は prediction.buy_rank と全ての日で一致)
+# 業種の強さを計算する日数(N。特徴量 ret_Nd がある日数にする)
+SECTOR_EXCLUDE_DAYS: Final[int] = 10
+# 除外の業種にする、業種の強さのボーダー(−4%。この値未満で除外)
+SECTOR_EXCLUDE_THRESHOLD: Final[float] = -0.04
 # 買い候補の順位付けの方式
 #   R: 上昇確率が UP_PROB_THRESHOLD 以上、かつ見込み(予測株価 ÷ 予測時の株価 − 1)がプラスの中で、市場比の確率が高い順
+#   B: 方式R と同じ候補の中で、市場比の確率と業種比の確率を、それぞれ候補の中の順位の割合(0〜1。大きいほど上位)にし、
+#      BLEND_WEIGHT_REL × 市場比の割合 + (1 − BLEND_WEIGHT_REL) × 業種比の割合 の大きい順(評価の改善案 B7。2026-11-27)。
+#      順位の割合は業種の除外の前の候補で計算する。同じ点数は市場比の確率の大きい順、次に銘柄コードの小さい順。
+#      業種比のモデルがない場合は、方式R で並べる(WARNING と【警告】メール)
 #   A: 上昇確率が高い順。C: 上昇確率が RANKING_MIN_UP_PROB 以上の中で予測リターンが高い順
-RANKING_METHOD: Final[str] = "R"
+# 根拠: logs/evaluate_blend_20261127.csv、logs/evaluate_blend_2024_20261127.csv(評価ツールの B7-A1)
+RANKING_METHOD: Final[str] = "B"
+# 方式Bで、市場比の確率の順位の割合に掛ける重み(業種比の確率には 1 − この値。0.7 : 0.3)
+BLEND_WEIGHT_REL: Final[float] = 0.7
+# 方式Bの混ぜた点数を丸める桁。計算の誤差で、同じはずの点数に差が付かないようにする(評価ツールの BLEND_DECIMALS と同じ)
+BLEND_DECIMALS: Final[int] = 12
 # 方式Cで足切りに使う上昇確率(60%)
 RANKING_MIN_UP_PROB: Final[float] = 0.6
 # 上昇予測とみなす上昇確率の境目(50%)
@@ -261,6 +281,16 @@ NOTIFY_FILE_SUFFIXES: Final[dict[str, str]] = {
 # 宛先の種類。NORMAL: MAIL_TO(毎日の通知・補完分・空振り)、ADMIN: ADMIN_MAIL_TO(失敗・警告)
 MAIL_RECIPIENT_NORMAL: Final[str] = "NORMAL"
 MAIL_RECIPIENT_ADMIN: Final[str] = "ADMIN"
+# 失敗メール・警告メールのHTMLの色(common/batch_runner.py)。Gmail は <style> タグを無視することがあるので、
+# インラインの style に書き込んで使う
+# 本文の文字の色
+MAIL_TEXT_COLOR: Final[str] = "#222222"
+# 表の項目名のセル(左の列)の背景の色
+MAIL_LABEL_BG_COLOR: Final[str] = "#eef3f8"
+# 表の項目名のセル(左の列)の文字の色
+MAIL_LABEL_TEXT_COLOR: Final[str] = "#334155"
+# 表とセルの枠線の色
+MAIL_BORDER_COLOR: Final[str] = "#d0d7de"
 
 # =====================================================================
 # バックアップ・保持期間
@@ -339,8 +369,12 @@ FETCH_STATUS_EMPTY: Final[str] = "EMPTY"
 MODEL_TYPE_UP_PROB: Final[str] = "UP_PROB"
 MODEL_TYPE_PRICE: Final[str] = "PRICE"
 MODEL_TYPE_REL_PROB: Final[str] = "REL_PROB"  # 市場比用
-# 学習・予測するモデルの種類(この順に学習する)
+# 業種比用(同じ日・同じ33業種の騰落率の中央値より上がるか。買い候補の方式B に使う。2026-11-27)
+MODEL_TYPE_SECTOR_REL_PROB: Final[str] = "SECTOR_REL_PROB"
+# 予測日数ごとに学習・予測するモデルの種類(この順に学習する)
 MODEL_TYPES: Final[list[str]] = [MODEL_TYPE_UP_PROB, MODEL_TYPE_PRICE, MODEL_TYPE_REL_PROB]
+# 主となる日数(MAIN_HORIZON)だけで学習・予測するモデルの種類(MODEL_TYPES の後に学習する)
+MAIN_ONLY_MODEL_TYPES: Final[list[str]] = [MODEL_TYPE_SECTOR_REL_PROB]
 
 # 起動のしかた(run_history.batch_type)
 BATCH_TYPE_DAILY: Final[str] = "DAILY"
